@@ -105,24 +105,29 @@ swerve_controller 正运动学与积分         robot_state_publisher
 +z 向上；绕 +z 的正角速度为逆时针。
 ```
 
-键盘节点位于 `sevenova_bringup/sevenova_bringup/keyboard_teleop.py`。当前是“按一次累加一步”，不是“按住才运动”。
+键盘节点位于 `sevenova_bringup/sevenova_bringup/keyboard_teleop.py`。当前采用“按住运动、松开停车”的单键控制方式。
 
-| 按键 | 修改量 | 车体效果 |
+| 按键 | 目标速度 | 车体效果 |
 | --- | --- | --- |
-| `w` | `vx += 0.05 m/s` | 增加前进速度 |
-| `s` | `vx -= 0.05 m/s` | 增加后退方向速度 |
-| `a` | `vy += 0.05 m/s` | 增加向左横移速度 |
-| `d` | `vy -= 0.05 m/s` | 增加向右横移速度 |
-| `q` | `wz += 0.10 rad/s` | 增加逆时针旋转速度 |
-| `e` | `wz -= 0.10 rad/s` | 增加顺时针旋转速度 |
+| 按住 `w` | `vx = +0.35 m/s` | 前进 |
+| 按住 `s` | `vx = -0.35 m/s` | 后退 |
+| 按住 `a` | `vy = +0.35 m/s` | 向左横移 |
+| 按住 `d` | `vy = -0.35 m/s` | 向右横移 |
+| 按住 `q` | `wz = +0.80 rad/s` | 逆时针旋转 |
+| 按住 `e` | `wz = -0.80 rad/s` | 顺时针旋转 |
+| 松开运动键 | 三个分量自动清零 | 停车 |
 | 空格或 `x` | 三个分量清零 | 停车 |
 | `Ctrl-C` | 先发布一次零速度 | 退出键盘节点 |
 
-默认限幅为：
+默认参数为：
 
-- `vx`、`vy`：`[-0.8, 0.8] m/s`；
-- `wz`：`[-2.0, 2.0] rad/s`；
+- 直线速度 `linear_speed`：`0.35 m/s`；
+- 旋转速度 `angular_speed`：`0.80 rad/s`；
+- 首次按键等待自动连发的超时 `initial_key_timeout`：`0.75 s`；
+- 已检测到自动连发后的松键超时 `repeat_key_timeout`：`0.18 s`；
 - 发布频率：20 Hz。
+
+普通终端只提供按键字符，不提供真正的 KeyUp（松键）事件。节点利用操作系统的键盘自动连发判断按键是否仍被按住：第一次收到字符后预留 `0.75 s` 等待自动连发；检测到连发后，连续 `0.18 s` 未再收到该字符就判定已经松开。因而它是“超时停车”，不是硬件级按键释放事件。终端自动连发通常只能可靠控制一个运动键，不支持同时按住两个键合成斜向运动。
 
 键盘节点发布的消息为：
 
@@ -168,13 +173,16 @@ fake_sensor_commands = false
 
 来源：`sevenova_bringup/sevenova_bringup/keyboard_teleop.py`
 
-输入是当前终端的键盘字符，输出是 `/cmd_vel`。定时器每 0.05 秒读取一次键盘并发布当前保存的 `vx`、`vy`、`wz`。
+输入是当前终端的键盘字符，输出是 `/cmd_vel`。定时器每 0.05 秒读取一次键盘、检查松键超时，并发布当前保存的 `vx`、`vy`、`wz`。
 
 重要行为：
 
-- 松开按键后速度不会自动变成零；
-- 连续按 `w` 会从 `0.00`、`0.05`、`0.10` 逐步增加；
-- 必须按空格或 `x` 主动停车；
+- 按下运动键后直接使用该方向的固定目标速度，不再逐次累加；
+- 按住时，操作系统自动连发会持续刷新按键时间；
+- 检测到自动连发后，松键约 `0.18 s` 自动发布零速度；
+- 若只是短按、尚未产生自动连发，最多使用 `0.75 s` 首次按键超时；
+- 空格或 `x` 不等待超时，立即发布零速度；
+- 终端控制按单键设计，后收到的运动键会替换前一个方向；
 - 节点必须拥有 TTY，放在普通 launch 子进程里通常无法接收键盘输入；
 - 参数 `cmd_vel_topic` 默认写成相对名 `cmd_vel`，在根命名空间中解析为 `/cmd_vel`。
 
@@ -192,17 +200,17 @@ fake_sensor_commands = false
 - 积分计算底盘位姿；
 - 发布 `/odom` 和 `odom -> base_footprint` TF。
 
-它以 50 Hz 运行控制定时器。收到与上一条不同的 `/cmd_vel` 后，会创建一个固定 1 秒的线性速度过渡过程。相同的 `/cmd_vel` 会被忽略，不会反复重建轨迹。
+它以 50 Hz 运行控制定时器。收到与上一条不同的 `/cmd_vel` 后，会创建线性速度过渡过程。非零运动命令默认使用 `motion_transition_duration = 1.0 s`；零速度命令使用更短的 `stop_transition_duration = 0.10 s`。相同的 `/cmd_vel` 会被忽略，不会反复重建轨迹。
 
 例如从静止第一次按 `w`：
 
 ```text
-目标 vx = 0.05 m/s
+目标 vx = 0.35 m/s
 过渡时间 = 1.0 s
 50 Hz 下逐步生成约 50 组舵角/轮速目标
 ```
 
-1 秒后，自定义节点停止发送这段轨迹的新点，但 ros2_control 控制器会保持最后一个目标值。因此没有新的停车命令时，底盘仍保持运动目标。
+1 秒后，自定义节点停止发送这段轨迹的新点，但 ros2_control 控制器会保持最后一个目标值。松开键盘后，键盘节点会发送零速度；控制器再用约 `0.10 s` 将驱动目标降为零。若键盘节点异常退出而未发出零速度，当前系统仍缺少独立 watchdog，底盘可能继续保持最后一个目标。
 
 ### 5.3 `controller_manager`
 
@@ -446,7 +454,7 @@ map -> odom -> base_footprint -> base_link -> 各车身 link
 | 文件 | 主要职责 | 常改内容 |
 | --- | --- | --- |
 | `sevenova_bringup/launch/swerve_rviz.launch.py` | 统一启动入口 | RViz、雷达、teleop 开关 |
-| `sevenova_bringup/sevenova_bringup/keyboard_teleop.py` | 键盘速度源 | 按键、步长、限幅、发布频率 |
+| `sevenova_bringup/sevenova_bringup/keyboard_teleop.py` | 键盘速度源 | 按键、固定速度、松键超时、发布频率 |
 | `sevenova_swerve_controller/config/swerve.yaml` | 舵轮上层参数 | 轮半径、模块位置、关节名、控制器名 |
 | `sevenova_swerve_controller/.../control_model.py` | 正/逆运动学 | 运动学公式、轮速归一化 |
 | `sevenova_swerve_controller/.../steering_controller.py` | 状态规划 | 舵角翻转选择、运动状态估计 |
@@ -595,7 +603,7 @@ ros2 topic echo /drive_module_velocity_controller/commands
 
 ### `/cmd_vel` 有数据，但控制命令话题没有数据
 
-检查 `/swerve_controller` 是否存在及是否打印异常。还要注意：连续收到完全相同的 `Twist` 时，上层会忽略重复命令；只在新的 1 秒轨迹期间发送新轨迹点。
+检查 `/swerve_controller` 是否存在及是否打印异常。还要注意：连续收到完全相同的 `Twist` 时，上层会忽略重复命令；非零命令只在新的 1 秒轨迹期间发送新轨迹点，零速度命令使用约 0.10 秒的停车轨迹。
 
 ### 关节在动，但 RViz 中整车不移动
 
@@ -670,9 +678,9 @@ write():
 ## 15. 当前已知技术边界
 
 - 自定义 `swerve_controller` 不是 ros2_control controller plugin，而是普通 ROS 2 Python 节点。
-- 新命令的过渡时间固定为 1 秒，尚未根据电机加速度能力动态计算。
+- 非零命令的过渡时间默认固定为 1 秒，停车过渡默认 0.10 秒，尚未根据真实电机加速度能力动态计算。
 - 配置中的 steering/drive acceleration 参数目前没有完整约束实际轨迹。
-- `/cmd_vel` 没有时间戳，也没有上层命令超时停车逻辑。
+- `/cmd_vel` 没有时间戳，`swerve_controller` 本身也没有独立的命令超时停车 watchdog。
 - 里程计只使用舵角和轮速，没有融合 IMU，也没有设置有效协方差。
 - 假硬件没有模拟轮胎打滑、电机延迟、摩擦、负载和通信故障。
 - 参数名 `cycle_fequency` 在源码和配置中存在拼写错误；两边当前一致，修改名称时要同步处理兼容性。

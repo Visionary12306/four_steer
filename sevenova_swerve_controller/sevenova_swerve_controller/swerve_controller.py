@@ -66,6 +66,8 @@ class SwerveController(Node):
         self.declare_parameter("position_controller_name", "position_controller")
         self.declare_parameter("velocity_controller_name", "velocity_controller")
         self.declare_parameter("cycle_fequency", 50)
+        self.declare_parameter("motion_transition_duration", 1.0)
+        self.declare_parameter("stop_transition_duration", 0.10)
 
         self.declare_parameter("steering_joints", ["joint1", "joint2"])
         self.declare_parameter("drive_joints", ["joint1", "joint2"])
@@ -234,7 +236,7 @@ class SwerveController(Node):
                 msg.angular.z == self.last_velocity_command.angular.z:
 
                 # The last command was the same as the current command. So just ignore it and move on.
-                self.get_logger().info(
+                self.get_logger().debug(
                     f'Received a Twist message that is the same as the last message. Taking no action. Message was: "{msg}"'
                 )
 
@@ -251,9 +253,23 @@ class SwerveController(Node):
         # steering velocity / drive acceleration.
 
         self.store_time_and_update_controller_time()
+        is_stop_command = (
+            abs(msg.linear.x) < 1e-9
+            and abs(msg.linear.y) < 1e-9
+            and abs(msg.angular.z) < 1e-9
+        )
+        duration_parameter = (
+            "stop_transition_duration"
+            if is_stop_command
+            else "motion_transition_duration"
+        )
+        transition_duration = max(
+            float(self.get_parameter(duration_parameter).value),
+            1.0 / self.cycle_time_in_hertz,
+        )
         self.controller.on_desired_state_update(
             BodyMotionCommand(
-                1.0, # THIS SHOULD REALLY BE CALCULATED SOME HOW
+                transition_duration,
                 msg.linear.x,
                 msg.linear.y,
                 msg.angular.z

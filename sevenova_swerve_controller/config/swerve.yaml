@@ -9,6 +9,8 @@ swerve_controller:
     velocity_controller_name: "drive_module_velocity_controller"
 
     cycle_fequency: 50
+    motion_transition_duration: 1.0
+    stop_transition_duration: 0.10
     wheel_radius: 0.04
     wheel_width: 0.05
     steering_motor_maximum_velocity: 10.0
