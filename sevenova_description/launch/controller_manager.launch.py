@@ -1,85 +1,82 @@
-from ament_index_python.packages import get_package_share_directory
+# Copyright 2026 VisionaryHS
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch_ros.descriptions import ParameterValue
 from launch.substitutions import Command, FindExecutable, PathJoinSubstitution
 from launch.substitutions.launch_configuration import LaunchConfiguration
-
 from launch_ros.actions import Node
+from launch_ros.descriptions import ParameterValue
 
+
+XACRO_ARGUMENT_NAMES = (
+    "use_fake_hardware",
+    "fake_sensor_commands",
+    "allow_ethercat_motion",
+    "calibration_verified",
+    "maximum_torque_per_mille",
+    "brake_release_delay_ms",
+    "brake_engage_delay_ms",
+    "use_lidar",
+)
 
 ARGUMENTS = [
     DeclareLaunchArgument(
-        'use_sim_time',
-        default_value='false',
-        choices=['true', 'false'],
-        description='use_sim_time'
+        "use_sim_time", default_value="false", choices=["true", "false"]
     ),
     DeclareLaunchArgument(
-        "use_fake_hardware",
-        default_value="true",
-        description="Start robot with fake hardware mirroring command to its states.",
+        "use_fake_hardware", default_value="true", choices=["true", "false"]
+    ),
+    DeclareLaunchArgument("fake_sensor_commands", default_value="false"),
+    DeclareLaunchArgument(
+        "allow_ethercat_motion", default_value="false", choices=["true", "false"]
     ),
     DeclareLaunchArgument(
-        "fake_sensor_commands",
-        default_value="false",
-        description="Enable fake command interfaces for sensors used for simple simulations. Used only if 'use_fake_hardware' parameter is true.",
+        "calibration_verified", default_value="false", choices=["true", "false"]
     ),
+    DeclareLaunchArgument("maximum_torque_per_mille", default_value="0"),
+    DeclareLaunchArgument("brake_release_delay_ms", default_value="0"),
+    DeclareLaunchArgument("brake_engage_delay_ms", default_value="0"),
     DeclareLaunchArgument(
-        "use_lidar",
-        default_value="true",
-        choices=["true", "false"],
-        description="Add the lidar sensor to the robot description.",
+        "use_lidar", default_value="true", choices=["true", "false"]
     ),
 ]
 
 
 def generate_launch_description():
-    is_simulation = LaunchConfiguration("use_sim_time")
-    use_fake_hardware = LaunchConfiguration("use_fake_hardware")
-    fake_sensor_commands = LaunchConfiguration("fake_sensor_commands")
-    use_lidar = LaunchConfiguration("use_lidar")
+    package_share = get_package_share_directory("sevenova_description")
+    xacro_command = [
+        PathJoinSubstitution([FindExecutable(name="xacro")]),
+        " ",
+        PathJoinSubstitution([package_share, "urdf", "base.xacro"]),
+        " is_simulation:=",
+        LaunchConfiguration("use_sim_time"),
+    ]
+    for name in XACRO_ARGUMENT_NAMES:
+        xacro_command.extend([" ", f"{name}:=", LaunchConfiguration(name)])
 
-    robot_description_content = Command(
-        [
-            PathJoinSubstitution([FindExecutable(name="xacro")]),
-            " ",
-            PathJoinSubstitution([get_package_share_directory('sevenova_description'), "urdf", 'base.xacro']),
-            " ",
-            "is_simulation:=",
-            is_simulation,
-             " ",
-            "use_fake_hardware:=",
-            use_fake_hardware,
-            " ",
-            "fake_sensor_commands:=",
-            fake_sensor_commands,
-            " ",
-            "use_lidar:=",
-            use_lidar,
-        ]
-    )
-    robot_description = {"robot_description": ParameterValue(robot_description_content, value_type=str)}
-
-    robot_controllers = PathJoinSubstitution(
-        [
-            get_package_share_directory('sevenova_description'),
-            "config",
-            'sevenova.yaml',
-        ]
-    )
-
-    # When running in Ignition / Gazebo it runs a different controller manager so we can't use this one.
-    # So that's why it is in a different file.
+    robot_description = {
+        "robot_description": ParameterValue(Command(xacro_command), value_type=str)
+    }
     control_node = Node(
         package="controller_manager",
         executable="ros2_control_node",
-        parameters=[robot_description, robot_controllers],
+        parameters=[
+            robot_description,
+            PathJoinSubstitution([package_share, "config", "sevenova.yaml"]),
+        ],
         output="both",
     )
-
-    ld = LaunchDescription(ARGUMENTS)
-    ld.add_action(control_node)
-
-    return ld
+    return LaunchDescription(ARGUMENTS + [control_node])

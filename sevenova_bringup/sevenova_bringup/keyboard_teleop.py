@@ -45,8 +45,8 @@ class KeyboardTeleop(Node):
         super().__init__("keyboard_teleop")
         self.declare_parameter("cmd_vel_topic", "cmd_vel")
         self.declare_parameter("publish_rate", 20.0)
-        self.declare_parameter("linear_speed", 0.35)
-        self.declare_parameter("angular_speed", 0.80)
+        self.declare_parameter("linear_speed", 0.08)
+        self.declare_parameter("angular_speed", 0.40)
         self.declare_parameter("initial_key_timeout", 0.75)
         self.declare_parameter("repeat_key_timeout", 0.18)
 
@@ -87,9 +87,9 @@ class KeyboardTeleop(Node):
         return """
 Swerve keyboard teleop
 ----------------------
-w/s : hold to move forward/backward (0.35 m/s)
-a/d : hold to move left/right (0.35 m/s)
-q/e : hold to rotate counterclockwise/clockwise (0.80 rad/s)
+w/s : hold to move forward/backward (0.08 m/s)
+a/d : hold to move left/right (0.08 m/s)
+q/e : hold to rotate counterclockwise/clockwise (0.40 rad/s)
 release motion key : stop (detected from terminal key repeat)
 space or x : stop immediately
 one motion key at a time

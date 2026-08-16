@@ -1,0 +1,6 @@
+# Logical project interface: sevenova_ecat0
+# Replace the placeholder with the dedicated Intel I210 MAC address.
+MASTER0_DEVICE="<I210_MAC_ADDRESS>"
+
+# Use the IgH native Intel igb driver, not the generic driver.
+DEVICE_MODULES="igb"

@@ -62,11 +62,13 @@
         - y_reflect: Direction multiplier for Y offsets. Either 1 or -1
     -->
     <xacro:macro name="steering_assembly" params="name mass chassis_length chassis_width chassis_height steering_radius thickness wheel_radius offset x_reflect y_reflect">
-        <joint name="joint_chassis_to_steering_${name}" type="continuous">
+        <joint name="joint_chassis_to_steering_${name}" type="revolute">
             <origin rpy="0 0 0" xyz="${x_reflect * (0.5 * chassis_length - steering_radius)} ${y_reflect * (0.5 * chassis_width + steering_radius)} ${0.5 * chassis_height - 0.5 * thickness}"/>
             <parent link="chassis_link"/>
             <child link="link_steering_${name}"/>
             <axis xyz="0.0 0.0 1.0"/>
+            <!-- Effort remains zero until a verified output torque limit is commissioned. -->
+            <limit lower="${-PI}" upper="${PI}" velocity="${PI / 6.0}" effort="0.0"/>
         </joint>
 
         <link name="link_steering_${name}">
@@ -149,11 +151,13 @@
 
 
     <!-- CONTROLLERS -->
-    <xacro:macro name="steering_module_controller" params="name">
+    <xacro:macro
+        name="steering_module_controller"
+        params="name turn_slave_position drive_slave_position turn_direction:=1 drive_direction:=1 turn_zero_offset_counts:=0 drive_zero_offset_counts:=0 turn_calibrated:=false drive_calibrated:=false">
         <joint name="joint_chassis_to_steering_${name}">
             <command_interface name="position">
-                <param name="min">-${2 * PI}</param>
-                <param name="max">${2 * PI}</param>
+                <param name="min">-${PI}</param>
+                <param name="max">${PI}</param>
             </command_interface>
             <state_interface name="position">
                 <param name="initial_value">0.0</param>
@@ -164,11 +168,18 @@
             <state_interface name="acceleration">
                 <param name="initial_value">0.0</param>
             </state_interface>
+            <param name="slave_position">${turn_slave_position}</param>
+            <param name="direction">${turn_direction}</param>
+            <param name="zero_offset_counts">${turn_zero_offset_counts}</param>
+            <param name="counts_per_revolution">524288</param>
+            <param name="calibrated">${turn_calibrated}</param>
+            <param name="maximum_velocity">${PI / 6.0}</param>
+            <param name="maximum_acceleration">1.0</param>
         </joint>
         <joint name="joint_steering_to_wheel_${name}">
             <command_interface name="velocity">
-                <param name="min">-50</param>
-                <param name="max">50</param>
+                <param name="min">${-25.0 * 2.0 * PI / 60.0}</param>
+                <param name="max">${25.0 * 2.0 * PI / 60.0}</param>
             </command_interface>
             <state_interface name="position">
                 <param name="initial_value">0.0</param>
@@ -179,6 +190,13 @@
             <state_interface name="acceleration">
                 <param name="initial_value">0.0</param>
             </state_interface>
+            <param name="slave_position">${drive_slave_position}</param>
+            <param name="direction">${drive_direction}</param>
+            <param name="zero_offset_counts">${drive_zero_offset_counts}</param>
+            <param name="counts_per_revolution">524288</param>
+            <param name="calibrated">${drive_calibrated}</param>
+            <param name="maximum_velocity">${25.0 * 2.0 * PI / 60.0}</param>
+            <param name="maximum_acceleration">25.0</param>
         </joint>
     </xacro:macro>
 

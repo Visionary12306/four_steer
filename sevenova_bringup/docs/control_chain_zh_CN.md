@@ -18,16 +18,20 @@
 - 两个 ros2_control 关节控制器的命令下发；
 - 假硬件关节反馈；
 - 基于四轮反馈的里程计、TF 和 RViz 整车运动显示。
+- `/cmd_vel` 0.50 秒心跳超时停车；
+- `sevenova_ethercat_hardware` 的 ros2_control C++ 插件框架；
+- 八轴 ZeroErr 固定 PDO、CiA 402、DC、WC 和显式抱闸 SDO 状态机；
+- 舵向 `[-pi,+pi]`、30 度/秒和驱动轮 25 RPM 的双层限幅。
 
-当前系统尚未完成：
+当前系统仍未完成：
 
-- 真实电机驱动器的 CAN、串口或 EtherCAT 通信；
-- 真实转向编码器和驱动轮编码器读取；
-- 舵向零点标定、减速比、方向符号和电机 ID 配置；
-- 急停、通信超时停车、驱动器故障处理等实车安全功能；
+- 本机安装和验证 IgH Master、`ec_igb` 与 Intel I210；
+- 八轴实物拓扑、方向符号和舵向零点标定；
+- 最大转矩、抱闸释放/闭合时间和断线机械反应的实测；
+- 独立 STO、安全继电器或抱闸供电安全回路；
 - IMU 融合、定位以及 `map -> odom` 变换。
 
-因此，当前看到的底盘运动是完整的软件控制链路在假硬件上的演示，不代表真实电机层已经完成。
+因此默认启动仍是完整软件链路的假硬件演示。实机插件已经有代码框架，但默认锁定为不可运动，不能把“编译通过”当作实机验收完成。
 
 ## 2. 一张图看懂完整链路
 
@@ -51,7 +55,7 @@ swerve_controller 节点                     50 Hz
         | 舵向角，单位 rad                      | 轮角速度，单位 rad/s
         v                                      v
 drive_module_steering_angle_controller    drive_module_velocity_controller
-JointGroupPositionController              JointGroupVelocityController
+JointGroupPositionController              TimedJointGroupVelocityController
         |                                      |
         | 4 个 position command interface      | 4 个 velocity command interface
         +-------------------+------------------+
@@ -60,8 +64,13 @@ JointGroupPositionController              JointGroupVelocityController
                  ros2_control controller_manager       250 Hz
                             |
                             v
-                mock_components/GenericSystem
-                      当前为假硬件
+                   ros2_control hardware
+                  /                     \
+  mock_components/GenericSystem    SevenovaEthercatSystem
+        默认假硬件                    IgH/ZeroErr 实机路径
+                                         |
+                           0x1605/0x1A06 PDO、DC、WC
+                           CiA 402、0x4602 SDO、限幅
                             |
                             | 关节状态接口
                             v
@@ -84,7 +93,7 @@ swerve_controller 正运动学与积分         robot_state_publisher
 要特别区分三种对象：
 
 1. `swerve_controller` 是本项目的 Python 上层运动学节点，不是 ROS 2 官方的 swerve ros2_control 插件。
-2. `JointGroupPositionController`、`JointGroupVelocityController` 和 `JointStateBroadcaster` 是 ros2_control 控制器插件。
+2. `JointGroupPositionController`、`TimedJointGroupVelocityController` 和 `JointStateBroadcaster` 是 ros2_control 控制器插件；其中定时轮速控制器由本项目提供。
 3. `GenericSystem` 是 ros2_control 的假硬件插件，不是控制器，也不会连接真实电机。
 
 ## 3. 坐标、速度和按键约定
@@ -109,20 +118,20 @@ swerve_controller 正运动学与积分         robot_state_publisher
 
 | 按键 | 目标速度 | 车体效果 |
 | --- | --- | --- |
-| 按住 `w` | `vx = +0.35 m/s` | 前进 |
-| 按住 `s` | `vx = -0.35 m/s` | 后退 |
-| 按住 `a` | `vy = +0.35 m/s` | 向左横移 |
-| 按住 `d` | `vy = -0.35 m/s` | 向右横移 |
-| 按住 `q` | `wz = +0.80 rad/s` | 逆时针旋转 |
-| 按住 `e` | `wz = -0.80 rad/s` | 顺时针旋转 |
+| 按住 `w` | `vx = +0.08 m/s` | 前进 |
+| 按住 `s` | `vx = -0.08 m/s` | 后退 |
+| 按住 `a` | `vy = +0.08 m/s` | 向左横移 |
+| 按住 `d` | `vy = -0.08 m/s` | 向右横移 |
+| 按住 `q` | `wz = +0.40 rad/s` | 逆时针旋转 |
+| 按住 `e` | `wz = -0.40 rad/s` | 顺时针旋转 |
 | 松开运动键 | 三个分量自动清零 | 停车 |
 | 空格或 `x` | 三个分量清零 | 停车 |
 | `Ctrl-C` | 先发布一次零速度 | 退出键盘节点 |
 
 默认参数为：
 
-- 直线速度 `linear_speed`：`0.35 m/s`；
-- 旋转速度 `angular_speed`：`0.80 rad/s`；
+- 直线速度 `linear_speed`：`0.08 m/s`；
+- 旋转速度 `angular_speed`：`0.40 rad/s`；
 - 首次按键等待自动连发的超时 `initial_key_timeout`：`0.75 s`；
 - 已检测到自动连发后的松键超时 `repeat_key_timeout`：`0.18 s`；
 - 发布频率：20 Hz。
@@ -158,14 +167,15 @@ ros2 launch sevenova_bringup swerve_rviz.launch.py
 6. 启动 RViz，并载入 `sevenova_viz/rviz/swerve.rviz`。
 7. `teleop` 默认关闭。键盘节点应在独立的交互式终端中启动。
 
-当前统一启动文件固定传入：
+统一启动默认参数为：
 
 ```text
 use_fake_hardware = true
+allow_ethercat_motion = false
 fake_sensor_commands = false
 ```
 
-所以这条启动命令一定使用假硬件。
+所以不带参数时使用假硬件。实机诊断必须显式传入 `use_fake_hardware:=false`，但 `allow_ethercat_motion:=false` 时仍保持 Disable Voltage 并显式请求闭闸。
 
 ## 5. 每个节点和控制器的职责
 
@@ -200,17 +210,27 @@ fake_sensor_commands = false
 - 积分计算底盘位姿；
 - 发布 `/odom` 和 `odom -> base_footprint` TF。
 
-它以 50 Hz 运行控制定时器。收到与上一条不同的 `/cmd_vel` 后，会创建线性速度过渡过程。非零运动命令默认使用 `motion_transition_duration = 1.0 s`；零速度命令使用更短的 `stop_transition_duration = 0.10 s`。相同的 `/cmd_vel` 会被忽略，不会反复重建轨迹。
+它以 50 Hz 运行控制定时器。收到与上一条不同的 `/cmd_vel` 后，会创建线性速度过渡过程。非零运动命令默认使用 `motion_transition_duration = 1.0 s`；零速度命令使用更短的 `stop_transition_duration = 0.10 s`。相同的 `/cmd_vel` 不会反复重建轨迹，但每一条都会刷新心跳时间。
+
+每一条消息，包括内容相同的重复消息，都会刷新独立的心跳时间。非零运动期间连续 `0.50 s` 没有收到 `/cmd_vel`，节点会生成一次零速度停车轨迹。这一层处理 ROS 发布者异常，不替代 EtherCAT watchdog 或物理安全回路。
+
+舵角和轮速目标会在每个 50 Hz 周期连续重发，不再依赖下游无限保持最后一条消息。发布轮速前还必须同时满足：
+
+- `/joint_states` 包含完整八关节反馈、数值有限且消息年龄不超过 `0.10 s`；
+- 四个实测舵角与各自目标的误差都不超过 `5 deg`；
+- 本周期轮速变化不超过各模块的加速度限制。
+
+任一条件不满足时，舵向目标仍可继续发布以完成对舵，但四个驱动轮目标全部为零。反馈失联还会清除旧运动意图并创建停车轨迹，不会在反馈恢复后自动继续先前的陈旧命令。
 
 例如从静止第一次按 `w`：
 
 ```text
-目标 vx = 0.35 m/s
+目标 vx = 0.08 m/s
 过渡时间 = 1.0 s
 50 Hz 下逐步生成约 50 组舵角/轮速目标
 ```
 
-1 秒后，自定义节点停止发送这段轨迹的新点，但 ros2_control 控制器会保持最后一个目标值。松开键盘后，键盘节点会发送零速度；控制器再用约 `0.10 s` 将驱动目标降为零。若键盘节点异常退出而未发出零速度，当前系统仍缺少独立 watchdog，底盘可能继续保持最后一个目标。
+1 秒后轨迹到达最终目标，自定义节点仍以 50 Hz 重发最后的安全目标。松开键盘后，键盘节点会发送零速度；控制器再用约 `0.10 s` 将驱动目标降为零。若键盘节点异常退出，上层 `0.50 s` 心跳会触发停车；若整个上层节点停止发布，下游定时轮速控制器会在 `0.20 s` 后直接把四轮 command interface 写零。
 
 ### 5.3 `controller_manager`
 
@@ -257,7 +277,7 @@ position_controllers/JointGroupPositionController
 插件类型：
 
 ```text
-velocity_controllers/JointGroupVelocityController
+sevenova_ethercat_hardware/TimedJointGroupVelocityController
 ```
 
 输入话题：
@@ -277,19 +297,21 @@ velocity_controllers/JointGroupVelocityController
 | 2 | 右后 RR | `joint_steering_to_wheel_right_rear` |
 | 3 | 右前 RF | `joint_steering_to_wheel_right_front` |
 
+该控制器建立下游独立的 `0.20 s` 新鲜度边界。四轮命令缺失、不是恰好四个值、包含 NaN/Inf 或超时，都会把四个 command interface 写为零。因此即使 `swerve_controller` 崩溃，ros2_control 更新循环仍能清除其最后轮速。
+
 运动学先得到轮缘线速度 `v`，然后用轮半径 `r = 0.04 m` 转换：
 
 ```text
 车轮关节角速度 = v / r
 ```
 
-例如轮缘速度为 `0.8 m/s` 时，发送给速度控制器的是：
+例如轮缘速度为 `0.08 m/s` 时，发送给速度控制器的是：
 
 ```text
-0.8 / 0.04 = 20 rad/s，约 191 rpm
+0.08 / 0.04 = 2 rad/s，约 19.1 rpm
 ```
 
-实车驱动若使用 rpm，硬件插件还要结合减速比完成 `rad/s -> motor rpm` 转换。
+实车插件使用负载端 524288 counts/rev，将 `rad/s` 转换为负载端 `counts/s`。内部 120:1 减速机构不再重复乘入；模块输出端到车轮按 1:1 处理。
 
 ### 5.6 `joint_state_broadcaster`
 
@@ -329,15 +351,19 @@ joint_state_broadcaster/JointStateBroadcaster
 
 假硬件的作用是让命令和状态在软件中闭环，便于验证控制器、TF 和 RViz。它没有总线通信、驱动器使能、电流控制或编码器读取。
 
-`use_fake_hardware=false` 对应的 `<hardware>` 当前是空的，所以现在不能直接切到真实底盘。
+### 5.8 `SevenovaEthercatSystem` 实机插件
 
-### 5.8 `robot_state_publisher`
+`use_fake_hardware=false` 时加载 `sevenova_ethercat_hardware/SevenovaEthercatSystem`。它负责 IgH 主站、八个从站 PDO、单位换算、CiA 402 驱动状态机、显式 `0x4602` 抱闸请求和总线故障锁存。
+
+固定轴位置是 LF `0/1`、RF `2/3`、LR `4/5`、RR `6/7`，每个模块先舵向后驱动。舵向使用 CSP 8，驱动使用 CSV 9。插件默认 `allow_motion=false`，校准、最大转矩或抱闸延时缺失时拒绝进入 Operation Enabled。
+
+### 5.9 `robot_state_publisher`
 
 它不是运动控制器。它读取 `/robot_description` 和 `/joint_states`，发布从 `base_footprint` 到底盘、舵架、车轮和传感器的 TF。
 
 整车在世界中的位置不是它算的，而是 `swerve_controller` 发布的 `odom -> base_footprint` 决定的。
 
-### 5.9 RViz2
+### 5.10 RViz2
 
 配置：`sevenova_viz/rviz/swerve.rviz`
 
@@ -436,6 +462,7 @@ map -> odom -> base_footprint -> base_link -> 各车身 link
 | `keyboard_teleop` | 20 Hz | `vx`,`vy`: m/s；`wz`: rad/s |
 | `swerve_controller` | 50 Hz | 舵角 rad；轮缘速度 m/s；输出轮角速度 rad/s |
 | `controller_manager` | 250 Hz | 按 command/state interface 定义 |
+| IgH EtherCAT/DC Sync0 | 250 Hz | PDO 原始单位：count、count/s、控制字/状态字 |
 | 舵向控制命令 | 上层轨迹期间 50 Hz | rad |
 | 驱动轮控制命令 | 上层轨迹期间 50 Hz | rad/s |
 | `/joint_states` | 由 broadcaster/controller manager 决定 | position rad；velocity rad/s |
@@ -462,6 +489,9 @@ map -> odom -> base_footprint -> base_link -> 各车身 link
 | `sevenova_description/config/sevenova.yaml` | ros2_control 控制器配置 | 控制器类型、关节顺序、250 Hz 更新率 |
 | `sevenova_description/urdf/macros.xacro` | 关节和接口定义 | 轴向、command/state interface、接口限值 |
 | `sevenova_description/urdf/base.xacro` | 整车模型和硬件插件 | 尺寸、轮径、假/真硬件插件 |
+| `sevenova_ethercat_hardware/src/igh_master.cpp` | IgH 周期通信 | 固定 PDO、DC、SM watchdog、WC |
+| `sevenova_ethercat_hardware/src/sevenova_ethercat_system.cpp` | 实机状态机 | CiA 402、抱闸、限幅和故障锁存 |
+| `sevenova_ethercat_hardware/docs/commissioning_zh_CN.md` | 实机调试边界 | I210、断线测试、联锁参数 |
 | `sevenova_viz/rviz/swerve.rviz` | RViz 布局 | Fixed Frame、显示项、相机视角 |
 
 四处关节/模块顺序必须始终一致：
@@ -474,18 +504,19 @@ left_front -> left_rear -> right_rear -> right_front
 
 另一个容易遗漏的点是：
 
-- `drive_motor_maximum_velocity` 在当前运动学中实际与轮缘线速度比较，语义接近 m/s；
+- `drive_motor_maximum_velocity=0.10472` 在运动学中是 25 RPM、0.04 m 轮径对应的轮缘线速度，单位 m/s；
 - URDF 中驱动轮 `velocity` command interface 的限制是 rad/s；
-- 两者不是同一个量，修改参数时必须通过轮半径换算。
+- 硬件插件中的驱动限值是 `2.617994 rad/s`；三者不能混写。
 
 ## 10. 标准启动步骤
 
 第一次运行或源码修改后，在终端 1 执行：
 
 ```bash
-cd ~/zinger_ws
+cd ~/sevenova_swerve_controller_ws
 source /opt/ros/humble/setup.bash
 colcon build --symlink-install --packages-select \
+  sevenova_ethercat_hardware \
   sevenova_description \
   sevenova_swerve_controller \
   sevenova_viz \
@@ -497,7 +528,7 @@ ros2 launch sevenova_bringup swerve_rviz.launch.py
 在独立的终端 2 启动键盘：
 
 ```bash
-cd ~/zinger_ws
+cd ~/sevenova_swerve_controller_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 run sevenova_bringup keyboard_teleop
@@ -619,15 +650,9 @@ ros2 topic echo /drive_module_velocity_controller/commands
 
 整车位移主要由 `/odom` 和 TF 表现。假硬件是否将速度命令积分成车轮 position 取决于假硬件行为；即使车轮模型没有明显滚动，只要 velocity 反馈和 odom 正常，底盘仍会在 RViz 中移动。
 
-## 13. 真实电驱如何接入
+## 13. 真实电驱框架
 
-建议新增一个 C++ 包，例如 `sevenova_hardware`，实现：
-
-```text
-hardware_interface::SystemInterface
-```
-
-它需要保持现有 ros2_control 接口契约：
+`sevenova_ethercat_hardware` 已实现 `hardware_interface::SystemInterface`，并保持以下 ros2_control 接口契约：
 
 ```text
 四个舵向关节：
@@ -639,52 +664,62 @@ hardware_interface::SystemInterface
   state:   position [rad], velocity [rad/s]
 ```
 
-典型硬件周期：
+每个 4 ms 周期执行：
 
 ```text
 read():
-  从驱动器/MCU读取舵向编码器角度和轮电机速度
-  转为 ROS 关节单位 rad、rad/s
+  ecrt_master_receive + ecrt_domain_process
+  读取 0x1A06：错误码、状态字、位置、速度、转矩、当前模式
+  检查 link、从站数量、AL State 和 WC
+  将负载端 count、count/s 转为 rad、rad/s
   更新八个关节的 state interface
 
 write():
   读取四个舵向 position command
   读取四个驱动轮 velocity command
-  应用零偏、正负号、减速比和限幅
-  通过 CAN/串口等发送给驱动器
+  应用零偏、方向和限幅
+  运行 CiA 402/抱闸/故障锁存状态机
+  写入 0x1605 并同步 DC reference/slave clocks
+  ecrt_domain_queue + ecrt_master_send
 ```
 
-完成插件后，把 `base.xacro` 中 `use_fake_hardware=false` 的空 `<hardware>` 改为实际 plugin，并提供总线、ID、减速比、轮径和零偏参数。只要接口名称和单位不变，上面的两个 ros2_control 控制器以及 `swerve_controller` 可以继续使用。
+RxPDO `0x1605` 和 TxPDO `0x1A06` 均严格来自 ZeroErr ESI。SM2 输出 watchdog 启用，但代码不调用 `ecrt_slave_config_watchdog()`，不会擅自写 ESC `0x0400/0x0420`。
+
+启动状态顺序是：总线/WC 完整、确认全轴未使能、显式 `0x4602=1`、等待抱闸释放、CiA 402 使能、保持零目标 500 ms、进入 Running。等待总线、退出使能、抱闸 SDO 和进入使能均有有界超时。正常停机按相反安全顺序执行 Disable Voltage 和 `0x4602=0`。
+
+当前八个轴的 `calibrated` 都明确为 `false`。实机运动除了全局 `calibration_verified=true`，还要求每个轴分别完成方向和零位标定。运行中会限制舵向/驱动速度及加速度，并拒绝非有限、超速、舵向越界或编码器跳变反馈。
+
+物理断线后无法可靠发送闭闸 SDO。EtherCAT watchdog 不是已验证的抱闸安全功能，具体测试方法见 `sevenova_ethercat_hardware/docs/commissioning_zh_CN.md`。
 
 ## 14. 实车前必须补齐的项目
 
 以下项目不是优化项，而是实车运行前的最低要求：
 
-- `/cmd_vel` 超时自动发送零轮速；
 - 独立于 ROS 软件的物理急停；
-- 驱动器使能/失能状态机；
-- CAN/串口断线和电机故障码处理；
-- 舵向绝对零点标定及上电对齐；
+- Intel I210、IgH Master 和原生 `ec_igb` 安装验证；
+- 八轴拓扑、舵向绝对零点和上电对齐；
 - 每个电机的方向符号检查；
-- 电机减速比、轮半径和最大 rpm 校验；
-- 舵向角、舵向速度、轮速、电流和加速度限制；
-- 先转向到位再加大轮速，避免轮胎横向冲击；
-- 编码器值非有限、跳变或超范围时立即停车；
+- 最大转矩、抱闸释放/闭合延时和 25 RPM 校验；
+- ESC watchdog 实际触发时间及断线机械反应归档；
+- STO、安全继电器或独立抱闸供电回路；
+- 验证“舵角误差不超过 5 deg 才允许轮速”的联锁阈值适合实车；
+- 在现场编码器和减速比条件下验证非有限、超速、越界及跳变检测阈值；
 - IMU/轮速融合与 odom 协方差设置；
 - 架空轮组进行单轮测试，再逐步进行低速落地测试。
 
-当前键盘节点退出时会尝试发布一次零速度，但这不能替代硬件 watchdog。若进程崩溃、DDS 断开或计算机掉电，最后一条速度目标可能仍被控制器或驱动器保持。
+键盘和上层命令超时只能处理通信仍存在时的受控停车，不能替代驱动 watchdog 与独立硬件安全链。计算机掉电或网线物理断开时，软件不能保证 `0x4602=0` 能送达。
 
 ## 15. 当前已知技术边界
 
 - 自定义 `swerve_controller` 不是 ros2_control controller plugin，而是普通 ROS 2 Python 节点。
 - 非零命令的过渡时间默认固定为 1 秒，停车过渡默认 0.10 秒，尚未根据真实电机加速度能力动态计算。
-- 配置中的 steering/drive acceleration 参数目前没有完整约束实际轨迹。
-- `/cmd_vel` 没有时间戳，`swerve_controller` 本身也没有独立的命令超时停车 watchdog。
+- 上层轮速和硬件层舵向/轮速均有限加速度，但阈值仍需用真实电机、负载和制动距离验证。
+- `/cmd_vel` 没有消息时间戳；当前超时按本机消息到达时间计算。
 - 里程计只使用舵角和轮速，没有融合 IMU，也没有设置有效协方差。
 - 假硬件没有模拟轮胎打滑、电机延迟、摩擦、负载和通信故障。
 - 参数名 `cycle_fequency` 在源码和配置中存在拼写错误；两边当前一致，修改名称时要同步处理兼容性。
-- 当前控制适合软件链路验证，不应直接按现有安全级别驱动有人接近的实车。
+- 当前主机缺少 `ecrt.h`、`libethercat`、`/dev/EtherCAT*` 和 `/etc/ethercat.conf`，构建使用不可用后端；尚未连接八轴硬件验证。
+- 当前安全结论不允许在人员接近时解除 `allow_ethercat_motion`。
 
 ## 16. 推荐接手顺序
 
@@ -696,6 +731,8 @@ write():
 4. 观察 `/joint_states`，理解 command 和 feedback 的区别。
 5. 观察 `/odom` 与 `odom -> base_footprint`，确认正运动学和位姿积分。
 6. 阅读 `control_model.py`，用前进、横移、原地旋转三个输入手算一组结果。
-7. 确认真实电机、驱动器、总线、编码器和减速比后，再设计 `sevenova_hardware`。
-8. 加入 watchdog、急停和限幅后，进行单模块台架测试。
-9. 四模块架空联调，最后才进行低速落地测试。
+7. 安装 IgH 与 `ec_igb`，只使用 `allow_ethercat_motion=false` 核对 I210 和八轴拓扑。
+8. 完成八轴方向/零位、转矩和抱闸延时调试，再将 `calibration_verified` 置为 true。
+9. 进行经授权的 watchdog/物理断线测试，独立采集抱闸线圈和轴运动。
+10. 完成 STO/安全继电器等硬件安全链后，进行单模块和四模块架空联调。
+11. 通过全部验收后才进行低速落地测试。

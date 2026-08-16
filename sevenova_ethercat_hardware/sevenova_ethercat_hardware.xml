@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<library path="sevenova_ethercat_hardware">
+  <class
+    name="sevenova_ethercat_hardware/SevenovaEthercatSystem"
+    type="sevenova_ethercat_hardware::SevenovaEthercatSystem"
+    base_class_type="hardware_interface::SystemInterface">
+    <description>
+      IgH EtherCAT hardware interface for eight ZeroErr CiA 402 axes.
+    </description>
+  </class>
+</library>

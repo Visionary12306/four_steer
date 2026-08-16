@@ -1,105 +1,89 @@
-from ament_index_python.packages import get_package_share_directory
+# Copyright 2026 VisionaryHS
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, RegisterEventHandler
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+)
 from launch.conditions import UnlessCondition
-from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import PathJoinSubstitution
 from launch.substitutions.launch_configuration import LaunchConfiguration
+from launch_ros.actions import Node
 
+
+PASSTHROUGH_ARGUMENTS = (
+    "use_sim_time",
+    "use_fake_hardware",
+    "fake_sensor_commands",
+    "allow_ethercat_motion",
+    "calibration_verified",
+    "maximum_torque_per_mille",
+    "brake_release_delay_ms",
+    "brake_engage_delay_ms",
+    "use_lidar",
+)
 
 ARGUMENTS = [
     DeclareLaunchArgument(
-        'use_sim_time',
-        default_value='false',
-        choices=['true', 'false'],
-        description='use_sim_time'
+        "use_sim_time", default_value="false", choices=["true", "false"]
     ),
     DeclareLaunchArgument(
-        "use_fake_hardware",
-        default_value="true",
-        description="Start robot with fake hardware mirroring command to its states.",
+        "use_fake_hardware", default_value="true", choices=["true", "false"]
+    ),
+    DeclareLaunchArgument("fake_sensor_commands", default_value="false"),
+    DeclareLaunchArgument(
+        "allow_ethercat_motion", default_value="false", choices=["true", "false"]
     ),
     DeclareLaunchArgument(
-        "fake_sensor_commands",
-        default_value="false",
-        description="Enable fake command interfaces for sensors used for simple simulations. Used only if 'use_fake_hardware' parameter is true.",
+        "calibration_verified", default_value="false", choices=["true", "false"]
     ),
+    DeclareLaunchArgument("maximum_torque_per_mille", default_value="0"),
+    DeclareLaunchArgument("brake_release_delay_ms", default_value="0"),
+    DeclareLaunchArgument("brake_engage_delay_ms", default_value="0"),
     DeclareLaunchArgument(
-        "use_lidar",
-        default_value="true",
-        choices=["true", "false"],
-        description="Add the lidar sensor to the robot description.",
+        "use_lidar", default_value="true", choices=["true", "false"]
     ),
 ]
 
+
 def generate_launch_description():
-    is_simulation = LaunchConfiguration("use_sim_time")
-    use_fake_hardware = LaunchConfiguration("use_fake_hardware")
-    fake_sensor_commands = LaunchConfiguration("fake_sensor_commands")
-    use_lidar = LaunchConfiguration("use_lidar")
-
-    pkg_robot_description = get_package_share_directory(
-        'sevenova_description')
-
-    controller_manager_launch = PathJoinSubstitution(
-        [pkg_robot_description, 'launch', 'controller_manager.launch.py'])
-
-    ld = LaunchDescription(ARGUMENTS)
-
-    # Only launch the controller manager if we are not in a simulation
-    # If we are in a simulation, then Gazebo runs its own controller manager
-    controller_manager_launch_include = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource([controller_manager_launch]),
+    package_share = get_package_share_directory("sevenova_description")
+    manager_launch = PathJoinSubstitution(
+        [package_share, "launch", "controller_manager.launch.py"]
+    )
+    manager = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource([manager_launch]),
         launch_arguments=[
-            ('use_sim_time', is_simulation),
-            ('use_fake_hardware', use_fake_hardware),
-            ('fake_sensor_commands', fake_sensor_commands),
-            ('use_lidar', use_lidar)],
-        condition=UnlessCondition(is_simulation)
-    )
-    ld.add_action(controller_manager_launch_include)
-
-    joint_state_broadcaster_node = ExecuteProcess(
-        cmd=['ros2', 'control', 'load_controller', '--set-state', 'active',
-             'joint_state_broadcaster'],
-        output='screen'
-    )
-    ld.add_action(joint_state_broadcaster_node)
-
-
-    postion_trajectory_controller_spawner = ExecuteProcess(
-        cmd=['ros2', 'control', 'load_controller', '--set-state', 'active',
-             'drive_module_steering_angle_controller'],
-        output='screen'
+            (name, LaunchConfiguration(name)) for name in PASSTHROUGH_ARGUMENTS
+        ],
+        condition=UnlessCondition(LaunchConfiguration("use_sim_time")),
     )
 
-    # Delay creating the position trajectory controller until the joint_state_broadcast node has been started so that
-    # the position trajectory controller can get the different TF frames from the broadcaster
-    delay_steering_angle_controller_spawner_after_joint_state_broadcaster_spawner = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=joint_state_broadcaster_node,
-            on_exit=[postion_trajectory_controller_spawner],
-        )
-    )
-    ld.add_action(delay_steering_angle_controller_spawner_after_joint_state_broadcaster_spawner)
-
-
-    velocity_controller_spawner = ExecuteProcess(
-        cmd=['ros2', 'control', 'load_controller', '--set-state', 'active',
-             'drive_module_velocity_controller'],
-        output='screen'
+    controllers = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=[
+            "joint_state_broadcaster",
+            "drive_module_steering_angle_controller",
+            "drive_module_velocity_controller",
+            "--controller-manager-timeout",
+            "30",
+        ],
+        output="screen",
     )
 
-    # Delay creating the velocity controller until the joint_state_broadcast node has been started so that
-    # the velocity controller can get the different TF frames from the broadcaster
-    delay_velocity_controller_spawner_after_joint_state_broadcaster_spawner = RegisterEventHandler(
-        event_handler=OnProcessExit(
-            target_action=joint_state_broadcaster_node,
-            on_exit=[velocity_controller_spawner],
-        )
-    )
-    ld.add_action(delay_velocity_controller_spawner_after_joint_state_broadcaster_spawner)
-
-    return ld
+    return LaunchDescription(ARGUMENTS + [manager, controllers])

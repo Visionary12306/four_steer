@@ -6,7 +6,7 @@ controller_manager:
       type: position_controllers/JointGroupPositionController
 
     drive_module_velocity_controller:
-      type: velocity_controllers/JointGroupVelocityController
+      type: sevenova_ethercat_hardware/TimedJointGroupVelocityController
 
     joint_state_broadcaster:
       type: joint_state_broadcaster/JointStateBroadcaster
@@ -21,6 +21,8 @@ drive_module_steering_angle_controller:
 
 drive_module_velocity_controller:
   ros__parameters:
+    command_timeout: 0.20
+    interface_name: velocity
     joints:
       - joint_steering_to_wheel_left_front
       - joint_steering_to_wheel_left_rear

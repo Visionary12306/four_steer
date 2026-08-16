@@ -11,12 +11,16 @@ swerve_controller:
     cycle_fequency: 50
     motion_transition_duration: 1.0
     stop_transition_duration: 0.10
+    command_timeout: 0.50
+    joint_state_timeout: 0.10
+    steering_alignment_tolerance: 0.08726646259971647  # 5 deg
     wheel_radius: 0.04
     wheel_width: 0.05
-    steering_motor_maximum_velocity: 10.0
+    steering_motor_maximum_velocity: 0.5235987755982988  # 30 deg/s
     steering_motor_minimum_acceleration: 0.1
     steering_motor_maximum_acceleration: 1.0
-    drive_motor_maximum_velocity: 10.0
+    # Wheel-rim linear speed: 25 RPM * 2*pi * 0.04 m / 60.
+    drive_motor_maximum_velocity: 0.10471975511965977
     drive_motor_minimum_acceleration: 0.1
     drive_motor_maximum_acceleration: 1.0
 

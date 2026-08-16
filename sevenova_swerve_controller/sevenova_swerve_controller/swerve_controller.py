@@ -32,6 +32,7 @@ from .control import BodyMotionCommand
 from .drive_module import DriveModule
 from .geometry import Point
 from .profile import SingleVariableLinearProfile, SingleVariableSCurveProfile, TransientVariableProfile
+from .safety import feedback_is_fresh, rate_limit_velocities, steering_is_aligned
 from .states import DriveModuleMeasuredValues
 from .steering_controller import DriveModuleDesiredValuesProfilePoint, ModuleFollowsBodySteeringController
 
@@ -68,6 +69,9 @@ class SwerveController(Node):
         self.declare_parameter("cycle_fequency", 50)
         self.declare_parameter("motion_transition_duration", 1.0)
         self.declare_parameter("stop_transition_duration", 0.10)
+        self.declare_parameter("command_timeout", 0.50)
+        self.declare_parameter("joint_state_timeout", 0.10)
+        self.declare_parameter("steering_alignment_tolerance", math.radians(5.0))
 
         self.declare_parameter("steering_joints", ["joint1", "joint2"])
         self.declare_parameter("drive_joints", ["joint1", "joint2"])
@@ -172,9 +176,21 @@ class SwerveController(Node):
         self.store_time_and_update_controller_time()
         self.last_control_update_send_at = self.last_recorded_time
         self.last_velocity_command_received_at = self.last_recorded_time
+        self.last_cmd_vel_message_at = self.last_recorded_time
 
-        # keep last position message to avoid inf value in steering angle data
-        self.last_position_msg: Float64MultiArray = None
+        module_count = len(self.drive_modules)
+        self.desired_position_values = [0.0] * module_count
+        self.desired_velocity_values = [0.0] * module_count
+        self.last_published_velocity_values = [0.0] * module_count
+        self.last_command_publish_at = self.last_recorded_time
+        self.last_position_msg = Float64MultiArray()
+        self.last_position_msg.data = list(self.desired_position_values)
+        self.last_velocity_msg = Float64MultiArray()
+        self.last_velocity_msg.data = list(self.desired_velocity_values)
+        self.last_joint_state_at = None
+        self.joint_feedback_valid = False
+        self.feedback_fault_reported = False
+        self.alignment_stop_reported = False
 
         # Create the timer that is used to ensure that we publish movement data regularly
         self.cycle_time_in_hertz = self.get_parameter("cycle_fequency").value
@@ -228,6 +244,13 @@ class SwerveController(Node):
     def cmd_vel_callback(self, msg: Twist):
         if msg == None:
             return
+
+        if not all(math.isfinite(value) for value in (
+                msg.linear.x, msg.linear.y, msg.angular.z)):
+            self.get_logger().error("Received non-finite cmd_vel; commanding stop")
+            msg = Twist()
+
+        self.last_cmd_vel_message_at = self.get_clock().now()
 
         # If this twist message is the same as last time, then we don't need to do anything
         if self.last_velocity_command is not None:
@@ -387,62 +410,49 @@ class SwerveController(Node):
 
         measured_drive_states: List[DriveModuleMeasuredValues] = []
         for index, drive_module in enumerate(self.drive_modules):
-            if drive_module.steering_link_name in joint_names and drive_module.driving_link_name in joint_names:
-                steering_values_index = joint_names.index(drive_module.steering_link_name)
-                drive_values_index = joint_names.index(drive_module.driving_link_name)
-                previous_value = self.last_drive_module_state[index]
+            if (
+                    drive_module.steering_link_name not in joint_names
+                    or drive_module.driving_link_name not in joint_names):
+                self.joint_feedback_valid = False
+                return
 
-                steering_position = previous_value.orientation_in_body_coordinates.z
-                if steering_values_index < len(joint_positions) and math.isfinite(joint_positions[steering_values_index]):
-                    steering_position = joint_positions[steering_values_index]
-                if not math.isfinite(steering_position):
-                    steering_position = 0.0
+            steering_values_index = joint_names.index(drive_module.steering_link_name)
+            drive_values_index = joint_names.index(drive_module.driving_link_name)
+            if (
+                    steering_values_index >= len(joint_positions)
+                    or steering_values_index >= len(joint_velocities)
+                    or drive_values_index >= len(joint_velocities)):
+                self.joint_feedback_valid = False
+                return
 
-                steering_velocity = 0.0
-                if steering_values_index < len(joint_velocities) and math.isfinite(joint_velocities[steering_values_index]):
-                    steering_velocity = joint_velocities[steering_values_index]
+            steering_position = joint_positions[steering_values_index]
+            steering_velocity = joint_velocities[steering_values_index]
+            drive_joint_velocity = joint_velocities[drive_values_index]
+            if not all(math.isfinite(value) for value in (
+                    steering_position, steering_velocity, drive_joint_velocity)):
+                self.joint_feedback_valid = False
+                return
 
-                drive_joint_velocity = 0.0
-                if drive_values_index < len(joint_velocities) and math.isfinite(joint_velocities[drive_values_index]):
-                    drive_joint_velocity = joint_velocities[drive_values_index]
-
-                value = DriveModuleMeasuredValues(
-                    drive_module.name,
-                    drive_module.steering_axis_xy_position.x,
-                    drive_module.steering_axis_xy_position.y,
-                    steering_position,
-                    steering_velocity,
-                    0.0,
-                    0.0,
-                    drive_joint_velocity * drive_module.wheel_radius,
-                    0.0,
-                    0.0
-                )
-                measured_drive_states.append(value)
-
-                # self.get_logger().info(
-                #     f'Updating joint states for: "{drive_module.name}" with: ' +
-                #     f'[ steering angle: "{value.orientation_in_body_coordinates.z}", ' +
-                #     f' steering velocity: "{value.orientation_velocity_in_body_coordinates.z}",' +
-                #     f' velocity: "{value.drive_velocity_in_module_coordinates.x}" ] '
-                # )
-            else:
-                # grab the previous state and just assume that's the one
-                value = self.last_drive_module_state[index]
-                measured_drive_states.append(value)
-
-                # self.get_logger().debug(
-                #     f'Updating joint states for: "{drive_module.name}" with: ' +
-                #     f'[ steering angle: "{value.orientation_in_body_coordinates.z}", ' +
-                #     f' steering velocity: "{value.orientation_velocity_in_body_coordinates.z}",' +
-                #     f' velocity: "{value.drive_velocity_in_module_coordinates.x}" ] '
-                # )
+            measured_drive_states.append(DriveModuleMeasuredValues(
+                drive_module.name,
+                drive_module.steering_axis_xy_position.x,
+                drive_module.steering_axis_xy_position.y,
+                steering_position,
+                steering_velocity,
+                0.0,
+                0.0,
+                drive_joint_velocity * drive_module.wheel_radius,
+                0.0,
+                0.0
+            ))
 
         # Ideally we would get the time from the message. And then check if we have gotten a more
         # recent message
         self.store_time_and_update_controller_time()
         self.controller.on_state_update(measured_drive_states)
         self.last_drive_module_state = measured_drive_states
+        self.last_joint_state_at = self.last_recorded_time
+        self.joint_feedback_valid = True
 
     def publish_odometry(self):
         body_state = self.controller.body_state_at_current_time()
@@ -523,6 +533,23 @@ class SwerveController(Node):
 
         # Check if we actually have a movement profile to send
         current_time = self.get_clock().now()
+        command_age = current_time - self.last_cmd_vel_message_at
+        command_timeout = float(self.get_parameter("command_timeout").value)
+        command_is_moving = (
+            self.last_velocity_command is not None
+            and (
+                abs(self.last_velocity_command.linear.x) >= 1e-9
+                or abs(self.last_velocity_command.linear.y) >= 1e-9
+                or abs(self.last_velocity_command.angular.z) >= 1e-9
+            )
+        )
+        if command_is_moving and command_age.nanoseconds * 1e-9 > command_timeout:
+            self.get_logger().warning(
+                f"No cmd_vel received for {command_timeout:.2f} s; commanding stop"
+            )
+            self.cmd_vel_callback(Twist())
+            current_time = self.get_clock().now()
+
         trajectory_running_duration: TimeDuration = current_time - self.last_velocity_command_received_at
         # self.get_logger().debug(
         #     'Current trajectory duration {} s. Based on current time {} and sequence start time {}'.format(
@@ -537,65 +564,106 @@ class SwerveController(Node):
         #     'Current trajectory duration {} s'.format(running_duration_as_float)
         # )
 
-        if running_duration_as_float > self.controller.min_time_for_profile:
-            # self.get_logger().debug(
-            #     'Trajectory completed waiting for next command.'
-            # )
-            return
+        if running_duration_as_float <= self.controller.min_time_for_profile:
+            next_time_step = (
+                current_time.nanoseconds * 1e-9 + 1.0 / self.cycle_time_in_hertz
+            )
+            drive_module_states = self.controller.drive_module_state_at_future_time(
+                next_time_step
+            )
+            if len(drive_module_states) > 0:
+                self._update_desired_module_commands(drive_module_states)
 
-        next_time_step = current_time.nanoseconds * 1e-9 + 1.0 / self.cycle_time_in_hertz
-        # self.get_logger().debug(
-        #     'Calculating next step in profile at time {} s'.format(next_time_step)
-        # )
+        self._publish_safe_module_commands(current_time)
 
-        drive_module_states = self.controller.drive_module_state_at_future_time(next_time_step)
-
-        # Only publish movement commands if there is a trajectory
-        if len(drive_module_states) == 0:
-            return
-
-        position_msg = Float64MultiArray()
+    def _update_desired_module_commands(self, drive_module_states):
         steering_angle_values = []
+        drive_velocity_values = []
         for index, module_state in enumerate(drive_module_states):
             steering_angle = module_state.steering_angle_in_radians
             if not math.isfinite(steering_angle):
-                if self.last_position_msg is not None and index < len(self.last_position_msg.data):
-                    steering_angle = self.last_position_msg.data[index]
-                elif index < len(self.last_drive_module_state):
-                    steering_angle = self.last_drive_module_state[index].orientation_in_body_coordinates.z
-                else:
-                    steering_angle = 0.0
-
-            if not math.isfinite(steering_angle):
-                steering_angle = 0.0
+                steering_angle = self.desired_position_values[index]
             steering_angle_values.append(steering_angle)
-        position_msg.data = steering_angle_values
 
-        # Note that the controller gives the velocity in meters per second, i.e. the velocity of the wheel at the
-        # contact point with the ground. But ROS wants to know the rotational velocity of the wheel
-        drive_velocity_values = []
-        for a in drive_module_states:
-            linear_velocity = a.drive_velocity_in_meters_per_second
-            wheel_radius = next((x.wheel_radius for x in self.drive_modules if x.name == a.name), 1.0)
-            if not math.isfinite(linear_velocity) or not math.isfinite(wheel_radius) or math.isclose(wheel_radius, 0.0):
+            linear_velocity = module_state.drive_velocity_in_meters_per_second
+            wheel_radius = self.drive_modules[index].wheel_radius
+            if (
+                    not math.isfinite(linear_velocity)
+                    or not math.isfinite(wheel_radius)
+                    or math.isclose(wheel_radius, 0.0)):
                 drive_velocity_values.append(0.0)
             else:
                 drive_velocity_values.append(linear_velocity / wheel_radius)
 
+        self.desired_position_values = steering_angle_values
+        self.desired_velocity_values = drive_velocity_values
+
+    def _publish_safe_module_commands(self, current_time: Time):
+        feedback_age = float("inf")
+        if self.last_joint_state_at is not None:
+            feedback_age = (current_time - self.last_joint_state_at).nanoseconds * 1e-9
+        feedback_fresh = feedback_is_fresh(
+            self.joint_feedback_valid,
+            feedback_age,
+            float(self.get_parameter("joint_state_timeout").value),
+        )
+
+        if not feedback_fresh:
+            safe_velocities = [0.0] * len(self.drive_modules)
+            if not self.feedback_fault_reported:
+                self.get_logger().error(
+                    "Joint feedback is missing, invalid, or stale; inhibiting all drive wheels"
+                )
+                self.feedback_fault_reported = True
+            if self.last_velocity_command is not None and any(
+                    abs(value) > 1e-9 for value in self.desired_velocity_values):
+                self.cmd_vel_callback(Twist())
+                self.desired_velocity_values = [0.0] * len(self.drive_modules)
+        else:
+            self.feedback_fault_reported = False
+            measured_angles = [
+                state.orientation_in_body_coordinates.z
+                for state in self.last_drive_module_state
+            ]
+            aligned = steering_is_aligned(
+                self.desired_position_values,
+                measured_angles,
+                float(self.get_parameter("steering_alignment_tolerance").value),
+            )
+            if not aligned:
+                safe_velocities = [0.0] * len(self.drive_modules)
+                if not self.alignment_stop_reported:
+                    self.get_logger().warning(
+                        "Steering modules are not aligned; inhibiting all drive wheels"
+                    )
+                    self.alignment_stop_reported = True
+            else:
+                self.alignment_stop_reported = False
+                period_seconds = max(
+                    (current_time - self.last_command_publish_at).nanoseconds * 1e-9,
+                    0.0,
+                )
+                maximum_accelerations = [
+                    module.drive_motor_maximum_acceleration / module.wheel_radius
+                    for module in self.drive_modules
+                ]
+                safe_velocities = rate_limit_velocities(
+                    self.last_published_velocity_values,
+                    self.desired_velocity_values,
+                    maximum_accelerations,
+                    period_seconds,
+                )
+
+        position_msg = Float64MultiArray()
+        position_msg.data = list(self.desired_position_values)
         velocity_msg = Float64MultiArray()
-        velocity_msg.data = drive_velocity_values
-
-        self.last_position_msg = position_msg
-
-        # Publish the next steering angle and the next velocity sets. Note that
-        # The velocity is published (very) shortly after the position data, which means
-        # that the velocity could lag in very tight update loops.
-        #self.get_logger().info(f'Publishing steering angle data: "{position_msg}"')
+        velocity_msg.data = list(safe_velocities)
         self.drive_module_steering_angle_publisher.publish(position_msg)
-
-        #self.get_logger().info(f'Publishing velocity angle data: "{velocity_msg}"')
         self.drive_module_velocity_publisher.publish(velocity_msg)
-
+        self.last_position_msg = position_msg
+        self.last_velocity_msg = velocity_msg
+        self.last_published_velocity_values = list(safe_velocities)
+        self.last_command_publish_at = current_time
         self.last_control_update_send_at = self.last_recorded_time
 
     def write_log(self, text: str):
@@ -604,12 +672,19 @@ class SwerveController(Node):
 
 def main(args=None):
     rclpy.init(args=args)
+    node = SwerveController()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            node.destroy_node()
+            if rclpy.ok():
+                rclpy.shutdown()
+        except KeyboardInterrupt:
+            pass
 
-    pub = SwerveController()
-
-    rclpy.spin(pub)
-    pub.destroy_node()
-    rclpy.shutdown()
 
 if __name__ == "__main__":
     main()

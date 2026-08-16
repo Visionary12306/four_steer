@@ -9,6 +9,11 @@
     <xacro:arg name="is_simulation" default="true" />
     <xacro:arg name="use_fake_hardware" default="true" />
     <xacro:arg name="fake_sensor_commands" default="false" />
+    <xacro:arg name="allow_ethercat_motion" default="false" />
+    <xacro:arg name="calibration_verified" default="false" />
+    <xacro:arg name="maximum_torque_per_mille" default="0" />
+    <xacro:arg name="brake_release_delay_ms" default="0" />
+    <xacro:arg name="brake_engage_delay_ms" default="0" />
     <xacro:arg name="use_lidar" default="true" />
     <xacro:arg name="chassis_version" default="v1" />
 
@@ -216,15 +221,50 @@
                 </hardware>
             </xacro:if>
             <xacro:unless value="$(arg use_fake_hardware)">
-                <!-- USE REAL HARDWARE HERE -->
                 <hardware>
+                    <plugin>sevenova_ethercat_hardware/SevenovaEthercatSystem</plugin>
+                    <param name="master_index">0</param>
+                    <param name="vendor_id">0x5A65726F</param>
+                    <param name="product_code">0x00029252</param>
+                    <param name="revision">0x00000001</param>
+                    <param name="expected_slave_count">8</param>
+                    <param name="cycle_time_ns">4000000</param>
+                    <param name="sync0_shift_ns">0</param>
+                    <param name="dc_assign_activate">0x0300</param>
+                    <param name="allow_motion">$(arg allow_ethercat_motion)</param>
+                    <param name="calibration_verified">$(arg calibration_verified)</param>
+                    <param name="maximum_torque_per_mille">$(arg maximum_torque_per_mille)</param>
+                    <param name="brake_release_delay_ms">$(arg brake_release_delay_ms)</param>
+                    <param name="brake_engage_delay_ms">$(arg brake_engage_delay_ms)</param>
+                    <param name="enable_settle_ms">500</param>
+                    <param name="bus_wait_timeout_ms">5000</param>
+                    <param name="disable_timeout_ms">2000</param>
+                    <param name="brake_request_timeout_ms">2000</param>
+                    <param name="enable_timeout_ms">5000</param>
                 </hardware>
             </xacro:unless>
         </xacro:unless>
-        <xacro:steering_module_controller name="left_front" />
-        <xacro:steering_module_controller name="left_rear" />
-        <xacro:steering_module_controller name="right_rear" />
-        <xacro:steering_module_controller name="right_front" />
+        <!-- Keep every calibration flag false until that individual axis is physically verified. -->
+        <xacro:steering_module_controller
+            name="left_front" turn_slave_position="0" drive_slave_position="1"
+            turn_direction="1" drive_direction="1"
+            turn_zero_offset_counts="0" drive_zero_offset_counts="0"
+            turn_calibrated="false" drive_calibrated="false" />
+        <xacro:steering_module_controller
+            name="left_rear" turn_slave_position="4" drive_slave_position="5"
+            turn_direction="1" drive_direction="1"
+            turn_zero_offset_counts="0" drive_zero_offset_counts="0"
+            turn_calibrated="false" drive_calibrated="false" />
+        <xacro:steering_module_controller
+            name="right_rear" turn_slave_position="6" drive_slave_position="7"
+            turn_direction="1" drive_direction="1"
+            turn_zero_offset_counts="0" drive_zero_offset_counts="0"
+            turn_calibrated="false" drive_calibrated="false" />
+        <xacro:steering_module_controller
+            name="right_front" turn_slave_position="2" drive_slave_position="3"
+            turn_direction="1" drive_direction="1"
+            turn_zero_offset_counts="0" drive_zero_offset_counts="0"
+            turn_calibrated="false" drive_calibrated="false" />
     </ros2_control>
 
     <!-- Sensors -->
