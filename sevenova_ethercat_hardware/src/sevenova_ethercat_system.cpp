@@ -41,6 +41,8 @@ constexpr std::array<const char *, 8> kExpectedJoints = {
 constexpr std::uint16_t kMaximumTorquePerMilleLimit = 1000U;
 constexpr std::uint32_t kMaximumBrakeDelayMs = 10000U;
 constexpr std::uint32_t kMaximumPhaseTimeoutMs = 30000U;
+constexpr std::uint32_t kMaximumBusWaitTimeoutMs = 60000U;
+constexpr std::uint32_t kMaximumDcSyncDifferenceNs = 20000000U;
 
 bool parseBool(const std::string & value)
 {
@@ -76,10 +78,16 @@ std::string jointParameter(
   return found == joint.parameters.end() ? default_value : found->second;
 }
 
-bool busComplete(const BusState & state)
+bool busOperational(const BusState & state)
 {
   return state.link_up && state.all_slaves_responding &&
          state.domain_working_counter_complete && state.al_states == 0x08U;
+}
+
+bool dcSynchronized(const BusState & state)
+{
+  return state.dc_sync_valid &&
+         state.dc_max_sync_difference_ns <= kMaximumDcSyncDifferenceNs;
 }
 
 }  // namespace
@@ -110,7 +118,7 @@ CallbackReturn SevenovaEthercatSystem::on_init(const HardwareInfo & info)
   axis_commands_.resize(axes_.size());
   axis_feedback_.resize(axes_.size());
   RCLCPP_INFO(
-    logger_, "Initialized %zu ZeroErr axes at 250 Hz; allow_motion=%s", axes_.size(),
+    logger_, "Initialized %zu ZeroErr axes at 50 Hz; allow_motion=%s", axes_.size(),
     allow_motion_ ? "true" : "false");
   return CallbackReturn::SUCCESS;
 }
@@ -124,7 +132,9 @@ CallbackReturn SevenovaEthercatSystem::on_configure(const rclcpp_lifecycle::Stat
     master_.reset();
     return CallbackReturn::ERROR;
   }
-  RCLCPP_INFO(logger_, "IgH master configured for eight ZeroErr slaves");
+  RCLCPP_INFO(
+    logger_, "IgH master configured for eight ZeroErr slaves; DC reference slave position=%u",
+    master_config_.dc_reference_slave_position);
   return CallbackReturn::SUCCESS;
 }
 
@@ -186,10 +196,11 @@ CallbackReturn SevenovaEthercatSystem::on_deactivate(const rclcpp_lifecycle::Sta
     return CallbackReturn::SUCCESS;
   }
 
-  if (!controlledShutdown()) {
+  std::string shutdown_error;
+  if (!controlledShutdown(shutdown_error)) {
     RCLCPP_ERROR(
-      logger_, "Controlled shutdown could not verify all brakes closed. Physical safety remains "
-      "the responsibility of the independent safety circuit");
+      logger_, "Controlled shutdown could not verify all brakes closed: %s. Physical safety "
+      "remains the responsibility of the independent safety circuit", shutdown_error.c_str());
   }
   master_->deactivate();
   phase_ = ActivationPhase::kDisarmed;
@@ -242,7 +253,7 @@ hardware_interface::return_type SevenovaEthercatSystem::read(
     return hardware_interface::return_type::OK;
   }
 
-  const bool complete = busComplete(bus_state_);
+  const bool complete = busOperational(bus_state_);
   if (complete) {
     bus_was_complete_ = true;
   } else if (bus_was_complete_) {
@@ -349,11 +360,14 @@ bool SevenovaEthercatSystem::parseConfiguration(std::string & error)
     master_config_.revision = parseUnsigned<std::uint32_t>(
       hardwareParameter(info_, "revision", "0x00000001"), "revision");
     master_config_.cycle_time_ns = parseUnsigned<std::uint32_t>(
-      hardwareParameter(info_, "cycle_time_ns", "4000000"), "cycle_time_ns");
+      hardwareParameter(info_, "cycle_time_ns", "20000000"), "cycle_time_ns");
     master_config_.sync0_shift_ns = std::stoi(
       hardwareParameter(info_, "sync0_shift_ns", "0"));
     master_config_.dc_assign_activate = parseUnsigned<std::uint16_t>(
       hardwareParameter(info_, "dc_assign_activate", "0x0300"), "dc_assign_activate");
+    master_config_.dc_reference_slave_position = parseUnsigned<std::uint16_t>(
+      hardwareParameter(info_, "dc_reference_slave_position", "0"),
+      "dc_reference_slave_position");
     master_config_.expected_slave_count = parseUnsigned<std::size_t>(
       hardwareParameter(info_, "expected_slave_count", "8"), "expected_slave_count");
     maximum_torque_per_mille_ = parseUnsigned<std::uint16_t>(
@@ -366,7 +380,7 @@ bool SevenovaEthercatSystem::parseConfiguration(std::string & error)
     enable_settle_ms_ = parseUnsigned<std::uint32_t>(
       hardwareParameter(info_, "enable_settle_ms", "500"), "enable_settle_ms");
     bus_wait_timeout_ms_ = parseUnsigned<std::uint32_t>(
-      hardwareParameter(info_, "bus_wait_timeout_ms", "5000"), "bus_wait_timeout_ms");
+      hardwareParameter(info_, "bus_wait_timeout_ms", "60000"), "bus_wait_timeout_ms");
     disable_timeout_ms_ = parseUnsigned<std::uint32_t>(
       hardwareParameter(info_, "disable_timeout_ms", "2000"), "disable_timeout_ms");
     brake_request_timeout_ms_ = parseUnsigned<std::uint32_t>(
@@ -386,7 +400,7 @@ bool SevenovaEthercatSystem::parseConfiguration(std::string & error)
       return false;
     }
     if (master_config_.cycle_time_ns != kControlCycleNanoseconds) {
-      error = "cycle_time_ns must be 4000000 (250 Hz)";
+      error = "cycle_time_ns must be 20000000 (50 Hz)";
       return false;
     }
     if (master_config_.dc_assign_activate != kDcAssignActivate) {
@@ -395,6 +409,10 @@ bool SevenovaEthercatSystem::parseConfiguration(std::string & error)
     }
     if (master_config_.expected_slave_count != 8U) {
       error = "expected_slave_count must be 8";
+      return false;
+    }
+    if (master_config_.dc_reference_slave_position >= master_config_.expected_slave_count) {
+      error = "dc_reference_slave_position must be in the range 0..7";
       return false;
     }
     if (maximum_torque_per_mille_ > kMaximumTorquePerMilleLimit) {
@@ -407,8 +425,12 @@ bool SevenovaEthercatSystem::parseConfiguration(std::string & error)
       error = "brake delays must not exceed 10000 ms";
       return false;
     }
+    if (bus_wait_timeout_ms_ == 0U || bus_wait_timeout_ms_ > kMaximumBusWaitTimeoutMs) {
+      error = "bus_wait_timeout_ms must be in the range 1..60000 ms";
+      return false;
+    }
     for (const auto timeout : {
-        bus_wait_timeout_ms_, disable_timeout_ms_, brake_request_timeout_ms_, enable_timeout_ms_})
+        disable_timeout_ms_, brake_request_timeout_ms_, enable_timeout_ms_})
     {
       if (timeout == 0U || timeout > kMaximumPhaseTimeoutMs) {
         error = "activation phase timeouts must be in the range 1..30000 ms";
@@ -486,7 +508,10 @@ void SevenovaEthercatSystem::fillDisabledCommands()
   for (std::size_t index = 0; index < axes_.size(); ++index) {
     auto & command = axis_commands_[index];
     command = AxisCommand{};
-    command.target_position = axis_feedback_[index].actual_position;
+    command.target_position =
+      axes_[index].role == AxisRole::kSteering && joints_[index].steering_hold_initialized ?
+      positionToCounts(axes_[index], joints_[index].steering_hold_position) :
+      axis_feedback_[index].actual_position;
     command.maximum_torque = allow_motion_ && !fault_latched_ ? maximum_torque_per_mille_ : 0U;
     command.control_word = kControlwordDisableVoltage;
     command.operation_mode = axes_[index].operation_mode;
@@ -496,7 +521,7 @@ void SevenovaEthercatSystem::fillDisabledCommands()
 void SevenovaEthercatSystem::updateActivationState()
 {
   if (fault_latched_) {
-    if (!busComplete(bus_state_)) {
+    if (!busOperational(bus_state_)) {
       return;
     }
     if (phase_ == ActivationPhase::kFaultDisabling) {
@@ -538,9 +563,22 @@ void SevenovaEthercatSystem::updateActivationState()
     }
     return;
   }
-  if (!busComplete(bus_state_)) {
+  if (!busOperational(bus_state_)) {
     if (phase_ == ActivationPhase::kWaitingForBus && phaseTimedOut(bus_wait_timeout_ms_)) {
       latchFault("timed out waiting for a complete EtherCAT bus");
+    }
+    return;
+  }
+
+  if (allow_motion_ && !dcSynchronized(bus_state_)) {
+    if (phase_ == ActivationPhase::kWaitingForBus && phaseTimedOut(bus_wait_timeout_ms_)) {
+      const auto detail = bus_state_.dc_sync_valid ?
+        std::to_string(bus_state_.dc_max_sync_difference_ns) + " ns" : "unavailable";
+      latchFault("timed out waiting for EtherCAT DC synchrony; maximum difference=" + detail);
+    } else if (phase_ != ActivationPhase::kWaitingForBus) {
+      const auto detail = bus_state_.dc_sync_valid ?
+        std::to_string(bus_state_.dc_max_sync_difference_ns) + " ns" : "unavailable";
+      latchFault("EtherCAT DC synchrony was lost; maximum difference=" + detail);
     }
     return;
   }
@@ -573,6 +611,20 @@ void SevenovaEthercatSystem::updateActivationState()
       if (combinedBrakeRequestState() == RequestState::kSuccess) {
         transitionTo(ActivationPhase::kDisarmed);
         RCLCPP_INFO(logger_, "All eight brake-close SDO requests completed; system is disarmed");
+        if (!dcSynchronized(bus_state_)) {
+          if (bus_state_.dc_sync_valid) {
+            RCLCPP_WARN(
+              logger_,
+              "Disarmed PDO communication is operational, but DC maximum difference is %u ns "
+              "(motion requires <= %u ns)",
+              bus_state_.dc_max_sync_difference_ns, kMaximumDcSyncDifferenceNs);
+          } else {
+            RCLCPP_WARN(
+              logger_,
+              "Disarmed PDO communication is operational, but no valid DC synchrony sample is "
+              "available; motion remains blocked");
+          }
+        }
       } else if (combinedBrakeRequestState() == RequestState::kError) {
         latchFault("one or more 0x4602 brake-close SDO requests failed");
       } else if (phaseTimedOut(brake_request_timeout_ms_)) {
@@ -596,6 +648,7 @@ void SevenovaEthercatSystem::updateActivationState()
 
     case ActivationPhase::kBrakeReleaseSettling:
       if (now - phase_started_at_ >= std::chrono::milliseconds(brake_release_delay_ms_)) {
+        latchSteeringHoldPositions();
         transitionTo(ActivationPhase::kEnablingAxes);
       }
       break;
@@ -753,6 +806,17 @@ bool SevenovaEthercatSystem::updateJointFeedback(double period_seconds)
   return true;
 }
 
+void SevenovaEthercatSystem::latchSteeringHoldPositions()
+{
+  for (std::size_t index = 0; index < axes_.size(); ++index) {
+    if (axes_[index].role != AxisRole::kSteering) {
+      continue;
+    }
+    joints_[index].steering_hold_position = joints_[index].position;
+    joints_[index].steering_hold_initialized = true;
+  }
+}
+
 void SevenovaEthercatSystem::updateRunningCommands(double period_seconds)
 {
   for (std::size_t index = 0; index < axes_.size(); ++index) {
@@ -762,7 +826,8 @@ void SevenovaEthercatSystem::updateRunningCommands(double period_seconds)
     if (axes_[index].role == AxisRole::kSteering) {
       const double actual = joints_[index].position;
       const double desired = std::isfinite(joints_[index].command) ?
-        clampPosition(axes_[index], joints_[index].command) : actual;
+        clampPosition(axes_[index], joints_[index].command) :
+        (joint.steering_hold_initialized ? joint.steering_hold_position : actual);
       const double safe_period = std::max(0.0, period_seconds);
       const double desired_velocity = safe_period > 0.0 ?
         clampVelocity(axes_[index], (desired - actual) / safe_period) : 0.0;
@@ -777,6 +842,10 @@ void SevenovaEthercatSystem::updateRunningCommands(double period_seconds)
       if (would_overshoot) {
         joint.limited_command_velocity = 0.0;
       }
+      if (std::isfinite(joint.command)) {
+        joint.steering_hold_position = rate_limited;
+        joint.steering_hold_initialized = true;
+      }
       command.target_position = positionToCounts(axes_[index], rate_limited);
     } else {
       const double desired = std::isfinite(joints_[index].command) ?
@@ -790,51 +859,101 @@ void SevenovaEthercatSystem::updateRunningCommands(double period_seconds)
   }
 }
 
-bool SevenovaEthercatSystem::controlledShutdown()
+bool SevenovaEthercatSystem::controlledShutdown(std::string & shutdown_error)
 {
-  constexpr auto timeout = std::chrono::seconds(2);
-  const auto started_at = std::chrono::steady_clock::now();
-  std::string error;
+  const auto cycle = std::chrono::nanoseconds(master_config_.cycle_time_ns);
+  std::string communication_error;
+  bool disabled_verified = false;
+  const auto disable_deadline = std::chrono::steady_clock::now() +
+    std::chrono::milliseconds(disable_timeout_ms_);
 
-  while (std::chrono::steady_clock::now() - started_at < timeout) {
-    if (!master_->read(axis_feedback_, bus_state_, error) || !busComplete(bus_state_)) {
-      return false;
-    }
+  // A single incomplete WC can occur while controller_manager hands the
+  // cyclic loop over to on_deactivate(). Keep transmitting Disable Voltage
+  // and require a later complete cycle instead of failing on that transient.
+  while (std::chrono::steady_clock::now() < disable_deadline) {
+    const bool read_ok = master_->read(axis_feedback_, bus_state_, communication_error);
     fillDisabledCommands();
-    if (!master_->write(axis_commands_, error)) {
-      return false;
-    }
-    if (std::none_of(
+    const bool write_ok = master_->write(axis_commands_, communication_error);
+    if (read_ok && write_ok && busOperational(bus_state_) && std::none_of(
         axis_feedback_.begin(), axis_feedback_.end(),
         [](const AxisFeedback & feedback) {return isOperationEnabled(feedback.status_word);}))
     {
+      disabled_verified = true;
       break;
     }
-    std::this_thread::sleep_for(std::chrono::nanoseconds(master_config_.cycle_time_ns));
+    std::this_thread::sleep_for(cycle);
+  }
+  if (!disabled_verified) {
+    shutdown_error = communication_error.empty() ?
+      "timed out waiting for a complete cycle with all axes disabled" : communication_error;
+    return false;
   }
 
   brake_requests_started_ = false;
-  if (!startBrakeRequests(false)) {
-    return false;
-  }
-  while (std::chrono::steady_clock::now() - started_at < timeout) {
-    if (!master_->read(axis_feedback_, bus_state_, error) || !busComplete(bus_state_)) {
-      return false;
-    }
+  bool brake_close_queued = false;
+  const auto brake_deadline = std::chrono::steady_clock::now() +
+    std::chrono::milliseconds(brake_request_timeout_ms_);
+  while (std::chrono::steady_clock::now() < brake_deadline) {
+    const bool read_ok = master_->read(axis_feedback_, bus_state_, communication_error);
     fillDisabledCommands();
-    if (!master_->write(axis_commands_, error)) {
-      return false;
+    const bool write_ok = master_->write(axis_commands_, communication_error);
+    if (!read_ok || !write_ok || !busOperational(bus_state_)) {
+      std::this_thread::sleep_for(cycle);
+      continue;
     }
+
+    if (!brake_close_queued) {
+      const bool request_busy = std::any_of(
+        axes_.begin(), axes_.end(), [this](const AxisConfig & axis) {
+          return master_->brakeRequestState(axis.slave_position) == RequestState::kBusy;
+        });
+      if (request_busy) {
+        std::this_thread::sleep_for(cycle);
+        continue;
+      }
+      if (!startBrakeRequests(false)) {
+        shutdown_error = fault_reason_.empty() ?
+          "failed to queue brake-close requests" : fault_reason_;
+        return false;
+      }
+      brake_close_queued = true;
+    }
+
     const auto state = combinedBrakeRequestState();
     if (state == RequestState::kSuccess) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(brake_engage_delay_ms_));
-      return true;
-    }
-    if (state == RequestState::kError) {
+      const auto settle_deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(brake_engage_delay_ms_);
+      const auto verification_deadline = settle_deadline +
+        std::chrono::milliseconds(disable_timeout_ms_);
+      while (std::chrono::steady_clock::now() < verification_deadline) {
+        const bool settle_read_ok = master_->read(
+          axis_feedback_, bus_state_, communication_error);
+        fillDisabledCommands();
+        const bool settle_write_ok = master_->write(axis_commands_, communication_error);
+        const bool all_disabled = std::none_of(
+          axis_feedback_.begin(), axis_feedback_.end(),
+          [](const AxisFeedback & feedback) {return isOperationEnabled(feedback.status_word);});
+        if (settle_read_ok && settle_write_ok && busOperational(bus_state_) && all_disabled &&
+          std::chrono::steady_clock::now() >= settle_deadline)
+        {
+          shutdown_error.clear();
+          return true;
+        }
+        std::this_thread::sleep_for(cycle);
+      }
+      shutdown_error = communication_error.empty() ?
+        "timed out waiting for a complete disabled cycle after brake-engage delay" :
+        communication_error;
       return false;
     }
-    std::this_thread::sleep_for(std::chrono::nanoseconds(master_config_.cycle_time_ns));
+    if (state == RequestState::kError) {
+      shutdown_error = "one or more brake-close SDO requests failed";
+      return false;
+    }
+    std::this_thread::sleep_for(cycle);
   }
+  shutdown_error = communication_error.empty() ?
+    "timed out waiting for brake-close SDO requests" : communication_error;
   return false;
 }
 

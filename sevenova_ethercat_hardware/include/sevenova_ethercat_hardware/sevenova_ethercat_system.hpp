@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -62,15 +63,17 @@ private:
 
   struct JointStorage
   {
-    double command{0.0};
+    double command{std::numeric_limits<double>::quiet_NaN()};
     double position{0.0};
     double velocity{0.0};
     double acceleration{0.0};
     double last_velocity{0.0};
     double limited_command_velocity{0.0};
+    double steering_hold_position{0.0};
     std::int32_t last_raw_position{0};
     std::int64_t unwrapped_position{0};
     bool feedback_initialized{false};
+    bool steering_hold_initialized{false};
   };
 
   bool parseConfiguration(std::string & error);
@@ -84,8 +87,9 @@ private:
   bool allAxesOperationEnabled() const;
   bool anyAxisFaulted() const;
   void latchFault(const std::string & reason);
-  bool controlledShutdown();
+  bool controlledShutdown(std::string & error);
   bool updateJointFeedback(double period_seconds);
+  void latchSteeringHoldPositions();
   void updateRunningCommands(double period_seconds);
 
   rclcpp::Logger logger_{rclcpp::get_logger("SevenovaEthercatSystem")};
@@ -110,7 +114,7 @@ private:
   std::uint32_t brake_release_delay_ms_{0};
   std::uint32_t brake_engage_delay_ms_{0};
   std::uint32_t enable_settle_ms_{500};
-  std::uint32_t bus_wait_timeout_ms_{5000};
+  std::uint32_t bus_wait_timeout_ms_{60000};
   std::uint32_t disable_timeout_ms_{2000};
   std::uint32_t brake_request_timeout_ms_{2000};
   std::uint32_t enable_timeout_ms_{5000};

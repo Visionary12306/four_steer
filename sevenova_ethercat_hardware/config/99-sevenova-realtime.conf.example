@@ -1,0 +1,7 @@
+# Install as /etc/security/limits.d/99-sevenova-realtime.conf.
+# The account must also belong to the realtime group and start a new login
+# session before these PAM limits take effect.
+@realtime soft rtprio 99
+@realtime hard rtprio 99
+@realtime soft memlock unlimited
+@realtime hard memlock unlimited

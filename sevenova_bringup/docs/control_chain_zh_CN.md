@@ -61,7 +61,7 @@ JointGroupPositionController              TimedJointGroupVelocityController
         +-------------------+------------------+
                             |
                             v
-                 ros2_control controller_manager       250 Hz
+                 ros2_control controller_manager        50 Hz
                             |
                             v
                    ros2_control hardware
@@ -236,14 +236,14 @@ fake_sensor_commands = false
 
 来源配置：`sevenova_description/config/sevenova.yaml`
 
-进程由 `controller_manager/ros2_control_node` 提供，当前更新频率是 250 Hz。它负责：
+进程由 `controller_manager/ros2_control_node` 提供，当前更新频率是 50 Hz。它负责：
 
 - 加载硬件插件；
 - 导出硬件 command/state interface；
 - 加载、激活、停用 ros2_control 控制器；
 - 在每个控制周期执行硬件 `read()`、控制器 `update()` 和硬件 `write()`。
 
-这里的 250 Hz 是 ros2_control 执行周期，不等于键盘的 20 Hz，也不等于上层舵轮解算的 50 Hz。
+这里的 50 Hz 是 ros2_control 与 EtherCAT PDO/DC Sync0 的统一执行频率；键盘速度源仍为 20 Hz，上层舵轮解算也是 50 Hz。
 
 ### 5.4 `drive_module_steering_angle_controller`
 
@@ -461,8 +461,8 @@ map -> odom -> base_footprint -> base_link -> 各车身 link
 | --- | ---: | --- |
 | `keyboard_teleop` | 20 Hz | `vx`,`vy`: m/s；`wz`: rad/s |
 | `swerve_controller` | 50 Hz | 舵角 rad；轮缘速度 m/s；输出轮角速度 rad/s |
-| `controller_manager` | 250 Hz | 按 command/state interface 定义 |
-| IgH EtherCAT/DC Sync0 | 250 Hz | PDO 原始单位：count、count/s、控制字/状态字 |
+| `controller_manager` | 50 Hz | 按 command/state interface 定义 |
+| IgH EtherCAT/DC Sync0 | 50 Hz | PDO 原始单位：count、count/s、控制字/状态字 |
 | 舵向控制命令 | 上层轨迹期间 50 Hz | rad |
 | 驱动轮控制命令 | 上层轨迹期间 50 Hz | rad/s |
 | `/joint_states` | 由 broadcaster/controller manager 决定 | position rad；velocity rad/s |
@@ -486,7 +486,7 @@ map -> odom -> base_footprint -> base_link -> 各车身 link
 | `sevenova_swerve_controller/.../control_model.py` | 正/逆运动学 | 运动学公式、轮速归一化 |
 | `sevenova_swerve_controller/.../steering_controller.py` | 状态规划 | 舵角翻转选择、运动状态估计 |
 | `sevenova_swerve_controller/.../swerve_controller.py` | ROS 接口和控制循环 | 订阅、发布、单位转换、odom/TF |
-| `sevenova_description/config/sevenova.yaml` | ros2_control 控制器配置 | 控制器类型、关节顺序、250 Hz 更新率 |
+| `sevenova_description/config/sevenova.yaml` | ros2_control 控制器配置 | 控制器类型、关节顺序、50 Hz 更新率 |
 | `sevenova_description/urdf/macros.xacro` | 关节和接口定义 | 轴向、command/state interface、接口限值 |
 | `sevenova_description/urdf/base.xacro` | 整车模型和硬件插件 | 尺寸、轮径、假/真硬件插件 |
 | `sevenova_ethercat_hardware/src/igh_master.cpp` | IgH 周期通信 | 固定 PDO、DC、SM watchdog、WC |
@@ -664,7 +664,7 @@ ros2 topic echo /drive_module_velocity_controller/commands
   state:   position [rad], velocity [rad/s]
 ```
 
-每个 4 ms 周期执行：
+每个 20 ms 周期执行：
 
 ```text
 read():

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -22,8 +23,14 @@ constexpr std::uint16_t kRxPdoIndex = 0x1605;
 constexpr std::uint16_t kTxPdoIndex = 0x1A06;
 constexpr std::uint16_t kReleaseBrakeIndex = 0x4602;
 constexpr std::uint8_t kReleaseBrakeSubindex = 0x00;
+constexpr std::uint32_t kDcMonitorPeriodNanoseconds = 100000000U;
+constexpr std::uint32_t kDcMonitorPeriodCycles =
+  kDcMonitorPeriodNanoseconds / kControlCycleNanoseconds;
+static_assert(
+  kDcMonitorPeriodNanoseconds % kControlCycleNanoseconds == 0U,
+  "the DC monitor period must be an integer number of control cycles");
 
-ec_pdo_entry_info_t kRxEntries[] = {
+constexpr std::array<ec_pdo_entry_info_t, 7> kExpectedRxEntries{{
   {0x607A, 0x00, 32},  // Target position
   {0x60FF, 0x00, 32},  // Target velocity
   {0x6071, 0x00, 16},  // Target torque
@@ -31,9 +38,9 @@ ec_pdo_entry_info_t kRxEntries[] = {
   {0x6040, 0x00, 16},  // Controlword
   {0x6060, 0x00, 8},   // Modes of operation
   {0x0000, 0x00, 8},   // ESI fixed dummy byte
-};
+}};
 
-ec_pdo_entry_info_t kTxEntries[] = {
+constexpr std::array<ec_pdo_entry_info_t, 7> kExpectedTxEntries{{
   {0x603F, 0x00, 16},  // Error code
   {0x6041, 0x00, 16},  // Statusword
   {0x6064, 0x00, 32},  // Position actual value
@@ -41,11 +48,22 @@ ec_pdo_entry_info_t kTxEntries[] = {
   {0x6077, 0x00, 16},  // Torque actual value
   {0x6061, 0x00, 8},   // Modes of operation display
   {0x0000, 0x00, 8},   // ESI fixed dummy byte
+}};
+
+struct ExpectedPdo
+{
+  std::uint16_t pdo_index;
+  const std::array<ec_pdo_entry_info_t, 7> * entries;
 };
 
+constexpr std::array<ExpectedPdo, 2> kExpectedPdos{{
+  {kRxPdoIndex, &kExpectedRxEntries},
+  {kTxPdoIndex, &kExpectedTxEntries},
+}};
+
 ec_pdo_info_t kPdos[] = {
-  {kRxPdoIndex, 7, kRxEntries},
-  {kTxPdoIndex, 7, kTxEntries},
+  {kRxPdoIndex, kExpectedRxEntries.size(), kExpectedRxEntries.data()},
+  {kTxPdoIndex, kExpectedTxEntries.size(), kExpectedTxEntries.data()},
 };
 
 ec_sync_info_t kSyncs[] = {
@@ -104,6 +122,59 @@ std::uint64_t monotonicTimeNanoseconds()
          static_cast<std::uint64_t>(value.tv_nsec);
 }
 
+bool validateFixedPdoObjects(
+  ec_master_t * master, std::uint16_t slave_position, std::string & error)
+{
+  for (const auto & expected : kExpectedPdos) {
+    std::uint8_t entry_count{0};
+    std::size_t result_size{0};
+    std::uint32_t abort_code{0};
+    const int count_result = ecrt_master_sdo_upload(
+      master, slave_position, expected.pdo_index, 0, &entry_count,
+      sizeof(entry_count), &result_size, &abort_code);
+    if (count_result != 0 || result_size != sizeof(entry_count) ||
+      entry_count != expected.entries->size())
+    {
+      error = "unexpected fixed PDO entry count for object " +
+        std::to_string(expected.pdo_index) + " at position " +
+        std::to_string(slave_position) + ", abort=" + std::to_string(abort_code);
+      return false;
+    }
+
+    for (std::size_t entry_position = 0; entry_position < expected.entries->size();
+      ++entry_position)
+    {
+      std::array<std::uint8_t, sizeof(std::uint32_t)> data{};
+      result_size = 0;
+      abort_code = 0;
+      const int entry_result = ecrt_master_sdo_upload(
+        master, slave_position, expected.pdo_index,
+        static_cast<std::uint8_t>(entry_position + 1U), data.data(), data.size(),
+        &result_size, &abort_code);
+      if (entry_result != 0 || result_size != data.size())
+      {
+        error = "failed to read fixed PDO entry " + std::to_string(entry_position + 1U) +
+          " from object " + std::to_string(expected.pdo_index) + " at position " +
+          std::to_string(slave_position) + ", abort=" + std::to_string(abort_code);
+        return false;
+      }
+      const auto & wanted = expected.entries->at(entry_position);
+      const std::uint32_t expected_mapping =
+        (static_cast<std::uint32_t>(wanted.index) << 16U) |
+        (static_cast<std::uint32_t>(wanted.subindex) << 8U) |
+        wanted.bit_length;
+      if (EC_READ_U32(data.data()) != expected_mapping)
+      {
+        error = "unexpected fixed PDO entry " + std::to_string(entry_position + 1U) +
+          " in object " + std::to_string(expected.pdo_index) + " at position " +
+          std::to_string(slave_position);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 class IghMaster final : public EthercatMaster
 {
 public:
@@ -142,6 +213,22 @@ public:
       auto & slave = slaves_[index];
       position_to_index_[axis.slave_position] = index;
 
+      ec_slave_info_t slave_info{};
+      if (ecrt_master_get_slave(master_, axis.slave_position, &slave_info) != 0 ||
+        slave_info.vendor_id != master_config_.vendor_id ||
+        slave_info.product_code != master_config_.product_code ||
+        slave_info.revision_number != master_config_.revision)
+      {
+        error = "unapproved or unavailable slave identity at position " +
+          std::to_string(axis.slave_position);
+        deactivate();
+        return false;
+      }
+      if (!validateFixedPdoObjects(master_, axis.slave_position, error)) {
+        deactivate();
+        return false;
+      }
+
       slave.config = ecrt_master_slave_config(
         master_, 0, axis.slave_position, master_config_.vendor_id,
         master_config_.product_code);
@@ -151,6 +238,9 @@ public:
         deactivate();
         return false;
       }
+      // ZeroErr restores SM2/SM3 to 0x1600/0x1A00 after a power cycle. The
+      // approved 0x1605/0x1A06 objects were read back in full above; configure
+      // their assignment every activation instead of relying on drive RAM.
       if (ecrt_slave_config_pdos(slave.config, EC_END, kSyncs) != 0) {
         error = "PDO configuration failed at position " +
           std::to_string(axis.slave_position);
@@ -174,6 +264,22 @@ public:
       }
       ecrt_sdo_request_timeout(slave.brake_request, 1000);
       registerPdoEntries(axis, slave.offsets);
+    }
+
+    const auto reference = position_to_index_.find(
+      master_config_.dc_reference_slave_position);
+    if (reference == position_to_index_.end()) {
+      error = "DC reference slave position is not present in the approved topology";
+      deactivate();
+      return false;
+    }
+    if (ecrt_master_select_reference_clock(
+        master_, slaves_[reference->second].config) != 0)
+    {
+      error = "failed to select DC reference slave at position " +
+        std::to_string(master_config_.dc_reference_slave_position);
+      deactivate();
+      return false;
     }
 
     registrations_.push_back(ec_pdo_entry_reg_t{});
@@ -220,6 +326,10 @@ public:
       return false;
     }
     active_ = true;
+    dc_monitor_queued_ = false;
+    dc_monitor_cycle_count_ = 0U;
+    dc_sync_valid_ = false;
+    dc_max_sync_difference_ns_ = std::numeric_limits<std::uint32_t>::max();
     error.clear();
     return true;
   }
@@ -237,6 +347,10 @@ public:
     domain_data_ = nullptr;
     configured_ = false;
     active_ = false;
+    dc_monitor_queued_ = false;
+    dc_monitor_cycle_count_ = 0U;
+    dc_sync_valid_ = false;
+    dc_max_sync_difference_ns_ = std::numeric_limits<std::uint32_t>::max();
     registrations_.clear();
     slaves_.clear();
     axes_.clear();
@@ -259,6 +373,15 @@ public:
     ecrt_master_receive(master_);
     ecrt_domain_process(domain_);
 
+    if (dc_monitor_queued_) {
+      const auto difference = ecrt_master_sync_monitor_process(master_);
+      dc_monitor_queued_ = false;
+      if (difference != std::numeric_limits<std::uint32_t>::max()) {
+        dc_max_sync_difference_ns_ = difference;
+        dc_sync_valid_ = true;
+      }
+    }
+
     ec_master_state_t master_state{};
     ec_domain_state_t domain_state{};
     ecrt_master_state(master_, &master_state);
@@ -269,6 +392,8 @@ public:
       master_state.slaves_responding == master_config_.expected_slave_count;
     bus_state.working_counter = domain_state.working_counter;
     bus_state.domain_working_counter_complete = domain_state.wc_state == EC_WC_COMPLETE;
+    bus_state.dc_sync_valid = dc_sync_valid_;
+    bus_state.dc_max_sync_difference_ns = dc_max_sync_difference_ns_;
     bus_state.al_states = master_state.al_states;
 
     for (std::size_t index = 0; index < axes_.size(); ++index) {
@@ -311,6 +436,15 @@ public:
 
     ecrt_master_sync_reference_clock(master_);
     ecrt_master_sync_slave_clocks(master_);
+    if (!dc_monitor_queued_) {
+      ++dc_monitor_cycle_count_;
+      if (dc_monitor_cycle_count_ >= kDcMonitorPeriodCycles) {
+        dc_monitor_cycle_count_ = 0U;
+        if (ecrt_master_sync_monitor_queue(master_) == 0) {
+          dc_monitor_queued_ = true;
+        }
+      }
+    }
     ecrt_domain_queue(domain_);
     ecrt_master_send(master_);
     error.clear();
@@ -390,6 +524,10 @@ private:
   std::uint8_t * domain_data_{nullptr};
   bool configured_{false};
   bool active_{false};
+  bool dc_monitor_queued_{false};
+  std::uint32_t dc_monitor_cycle_count_{0};
+  bool dc_sync_valid_{false};
+  std::uint32_t dc_max_sync_difference_ns_{std::numeric_limits<std::uint32_t>::max()};
   std::vector<AxisConfig> axes_;
   std::vector<AxisFeedback> feedback_;
   std::vector<SlaveRuntime> slaves_;

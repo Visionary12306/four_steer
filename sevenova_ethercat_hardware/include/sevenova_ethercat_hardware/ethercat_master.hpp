@@ -2,6 +2,7 @@
 #define SEVENOVA_ETHERCAT_HARDWARE__ETHERCAT_MASTER_HPP_
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,8 +15,9 @@ namespace sevenova_ethercat_hardware
 constexpr std::uint32_t kZeroErrVendorId = 0x5A65726FU;
 constexpr std::uint32_t kZeroErrProductCode = 0x00029252U;
 constexpr std::uint32_t kZeroErrRevision = 0x00000001U;
-constexpr std::uint32_t kControlCycleNanoseconds = 4000000U;
+constexpr std::uint32_t kControlCycleNanoseconds = 20000000U;
 constexpr std::uint16_t kDcAssignActivate = 0x0300U;
+constexpr std::uint16_t kDcReferenceSlavePosition = 0U;
 
 struct MasterConfiguration
 {
@@ -26,6 +28,7 @@ struct MasterConfiguration
   std::uint32_t cycle_time_ns{kControlCycleNanoseconds};
   std::int32_t sync0_shift_ns{0};
   std::uint16_t dc_assign_activate{kDcAssignActivate};
+  std::uint16_t dc_reference_slave_position{kDcReferenceSlavePosition};
   std::size_t expected_slave_count{8};
 };
 
@@ -34,8 +37,10 @@ struct BusState
   bool link_up{false};
   bool all_slaves_responding{false};
   bool domain_working_counter_complete{false};
+  bool dc_sync_valid{false};
   std::uint32_t responding_slave_count{0};
   std::uint32_t working_counter{0};
+  std::uint32_t dc_max_sync_difference_ns{std::numeric_limits<std::uint32_t>::max()};
   std::uint8_t al_states{0};
 };
 

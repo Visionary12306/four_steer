@@ -173,13 +173,13 @@
             <param name="zero_offset_counts">${turn_zero_offset_counts}</param>
             <param name="counts_per_revolution">524288</param>
             <param name="calibrated">${turn_calibrated}</param>
-            <param name="maximum_velocity">${PI / 6.0}</param>
-            <param name="maximum_acceleration">1.0</param>
+            <param name="maximum_velocity">${PI / 18.0}</param>
+            <param name="maximum_acceleration">0.2</param>
         </joint>
         <joint name="joint_steering_to_wheel_${name}">
             <command_interface name="velocity">
-                <param name="min">${-25.0 * 2.0 * PI / 60.0}</param>
-                <param name="max">${25.0 * 2.0 * PI / 60.0}</param>
+                <param name="min">${-10.0 * 2.0 * PI / 60.0}</param>
+                <param name="max">${10.0 * 2.0 * PI / 60.0}</param>
             </command_interface>
             <state_interface name="position">
                 <param name="initial_value">0.0</param>
@@ -195,8 +195,8 @@
             <param name="zero_offset_counts">${drive_zero_offset_counts}</param>
             <param name="counts_per_revolution">524288</param>
             <param name="calibrated">${drive_calibrated}</param>
-            <param name="maximum_velocity">${25.0 * 2.0 * PI / 60.0}</param>
-            <param name="maximum_acceleration">25.0</param>
+            <param name="maximum_velocity">${10.0 * 2.0 * PI / 60.0}</param>
+            <param name="maximum_acceleration">1.0</param>
         </joint>
     </xacro:macro>
 

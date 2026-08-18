@@ -71,9 +71,9 @@ TEST(AxisFeedback, RejectsImplausibleVelocityAndPositionJump)
 {
   auto axis = steeringAxis();
   std::string error;
-  EXPECT_FALSE(validateFeedbackMotion(axis, 0.0, 0.0, 2.0, 0.004, true, error));
-  EXPECT_FALSE(validateFeedbackMotion(axis, 0.0, 1.0, 0.0, 0.004, true, error));
-  EXPECT_TRUE(validateFeedbackMotion(axis, 0.0, 0.01, 0.1, 0.004, true, error));
+  EXPECT_FALSE(validateFeedbackMotion(axis, 0.0, 0.0, 2.0, 0.020, true, error));
+  EXPECT_FALSE(validateFeedbackMotion(axis, 0.0, 1.0, 0.0, 0.020, true, error));
+  EXPECT_TRUE(validateFeedbackMotion(axis, 0.0, 0.01, 0.1, 0.020, true, error));
 }
 
 TEST(AxisValidation, RejectsWrongModeAndDirection)

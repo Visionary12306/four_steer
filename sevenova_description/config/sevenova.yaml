@@ -1,6 +1,6 @@
 controller_manager:
   ros__parameters:
-    update_rate: 250  # Hz
+    update_rate: 50  # Hz; must match the 20 ms EtherCAT DC Sync0 period
 
     drive_module_steering_angle_controller:
       type: position_controllers/JointGroupPositionController
