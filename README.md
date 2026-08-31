@@ -9,6 +9,7 @@ ROS 2 Humble four-wheel independent steering and drive chassis workspace.
 - `sevenova_ethercat_hardware`: IgH EtherCAT and ZeroErr CiA 402 hardware plugin
 - `sevenova_swerve_controller`: swerve kinematics, wheel commands, odometry, and TF
 - `sevenova_viz`: RViz configurations
+- `swerve_controller`: SocketCAN controller for DJI C620/M3508 drive and GM6020 steering motors
 
 Fake hardware remains the default. The real-hardware path contains an IgH
 EtherCAT framework for eight ZeroErr axes, but starts disarmed and cannot run on
@@ -30,7 +31,8 @@ colcon build --symlink-install --packages-select \
   sevenova_ethercat_hardware \
   sevenova_swerve_controller \
   sevenova_viz \
-  sevenova_bringup
+  sevenova_bringup \
+  swerve_controller
 ```
 
 ## Run
